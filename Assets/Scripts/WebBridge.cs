@@ -145,6 +145,9 @@ public class WebBridge : MonoBehaviour
         private int day = 1, level = 1, exp = 0, hp = 100, maxHp = 100, stamina = 100, gold = 100, potions = 2;
         private int atk = 24, def = 10, statPoints = 3; // 능력치 팝업을 바로 시험할 수 있게 3포인트로 시작
         private int weaponTier, armorTier; // 0 = 기본 장비, 1~3 = w1~w3 / a1~a3
+        private int mapIndex, exploreCount; // 탐색 3번째마다 다음 지역으로, 취침하면 grassland
+        private static readonly string[] MapIds = { "grassland", "moss_forest", "rocky_ridge", "ancient_gate" };
+        private static readonly string[] MapNames = { "초원 길목", "이끼 숲", "바람 바위산", "고대 석문" };
 
         // 상점 (Players.gs ITEMS와 같은 이름·값·가격). 물약 값은 임시
         private static readonly string[] WeaponNames = { "낡은 검", "청동검", "강철검", "참마검" };
@@ -186,7 +189,7 @@ public class WebBridge : MonoBehaviour
                     if (buyError != null) return Fail("CANNOT_BUY", buyError);
                     break;
                 case "sleep":
-                    day++; hp = maxHp; stamina = 100; restUsed = false;
+                    day++; hp = maxHp; stamina = 100; restUsed = false; mapIndex = 0;
                     Text(r, day + "일차 아침이 밝았습니다. HP와 기력을 모두 회복했습니다.");
                     break;
                 case "rest":
@@ -235,6 +238,7 @@ public class WebBridge : MonoBehaviour
                 foreach (CompletedQuest q in r.completedQuests) quests.Add(JsonUtility.ToJson(q));
                 parts.Add("\"completedQuests\":[" + string.Join(",", quests) + "]");
                 if (!string.IsNullOrEmpty(r.logId)) parts.Add("\"logId\":" + Q(r.logId));
+                if (r.newMap != null && !string.IsNullOrEmpty(r.newMap.id)) parts.Add("\"newMap\":" + JsonUtility.ToJson(r.newMap));
             }
             parts.Add("\"scene\":" + Q(r.scene));
             EncounterInfo en = r.encounter;
@@ -273,6 +277,16 @@ public class WebBridge : MonoBehaviour
         {
             if (stamina < 10) { Text(r, "기력이 부족합니다."); return; }
             stamina -= 10;
+            if (++exploreCount % 3 == 0)
+            {
+                mapIndex = mapIndex % 3 + 1; // grassland 뒤로 moss_forest → rocky_ridge → ancient_gate → moss_forest …
+                exp += 10;
+                r.summary = new Summary { result = "NEW_MAP", expDelta = 10 };
+                r.newMap = new NewMapInfo { id = MapIds[mapIndex], name = MapNames[mapIndex] };
+                r.events.Add(new BattleEvent { step = 1, type = "TEXT", text = "낯선 길이 눈앞에 펼쳐집니다." });
+                r.events.Add(new BattleEvent { step = 2, type = "WARN", text = "새 지역 발견: " + MapNames[mapIndex] + "!" });
+                return;
+            }
             bool elite = UnityEngine.Random.value < eliteRate;
             bool wolf = UnityEngine.Random.value < 0.5f;
             string baseName = wolf ? "검은늑대" : "숲도깨비";
@@ -346,7 +360,7 @@ public class WebBridge : MonoBehaviour
             r.currentQuest = new QuestInfo { id = "q_002", title = "일반 전투 1승", progress = Mathf.Min(questProgress, 1), goal = 1, rewardGold = 30 };
             r.nextState = new PlayerState
             {
-                nickname = "에디터", day = day, location = scene == "town" ? "산마을" : scene == "shop" ? "상점" : "초원 길목", mapId = "grassland",
+                nickname = "에디터", day = day, location = scene == "town" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
                 level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier], def = def + ArmorValues[armorTier],
                 statPoints = statPoints, potions = potions,
                 weapon = WeaponNames[weaponTier], armor = ArmorNames[armorTier], armored = armorTier > 0,

@@ -29,6 +29,8 @@ public class SimulationPlayer : MonoBehaviour
     [SerializeField] private float eventInterval = 0.6f;
     [SerializeField] private float discoverDelay = 0.8f;
     [SerializeField] private float endDelay = 0.6f;
+    [SerializeField] private float newMapTitleTime = 1.5f;
+    [SerializeField] private float newMapFadeTime = 0.4f;
 
     public bool IsPlaying { get; private set; }
 
@@ -127,6 +129,15 @@ public class SimulationPlayer : MonoBehaviour
         LogSummary(result);
 
         if (!skip) yield return Wait(endDelay);
+        if (outcome == "NEW_MAP")
+        {
+            // 새 지역: 제목판 1.5초 → 배경 0.4초 페이드 → (끝나면 GameStateManager가 "모험"으로)
+            string mapId = result.newMap != null && !string.IsNullOrEmpty(result.newMap.id) ? result.newMap.id : result.nextState.mapId;
+            sceneView.SetTitle("새 지역 발견");
+            if (!skip) yield return Wait(newMapTitleTime);
+            sceneView.SetPlayerBackground(mapId, !skip);
+            if (!skip) yield return Wait(newMapFadeTime);
+        }
         if (skipButton != null) skipButton.gameObject.SetActive(false);
         IsPlaying = false;
         onDone?.Invoke();

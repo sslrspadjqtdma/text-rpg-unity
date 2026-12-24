@@ -127,6 +127,46 @@ public class SceneView : MonoBehaviour
         if (!show && enemyCard.root != null) enemyCard.root.gameObject.SetActive(false);
     }
 
+    private Coroutine bgRoutine;
+
+    /// <summary>내 카드 배경: mapId가 있으면 Art/map_{mapId}, 없거나 파일이 없으면 Art/bg_player. fade면 0.4초.</summary>
+    public void SetPlayerBackground(string mapId, bool fade)
+    {
+        Image image = playerCard.background;
+        Sprite sprite = (string.IsNullOrEmpty(mapId) ? null : Load("Art/map_" + mapId)) ?? Load("Art/bg_player");
+        if (image == null || sprite == null) return;
+        if (!fade || !isActiveAndEnabled)
+        {
+            if (bgRoutine != null) { StopCoroutine(bgRoutine); bgRoutine = null; }
+            image.sprite = sprite;
+            image.color = Color.white;
+            return;
+        }
+        if (bgRoutine == null && image.sprite == sprite) return;
+        if (bgRoutine != null) StopCoroutine(bgRoutine);
+        bgRoutine = StartCoroutine(FadeBackground(image, sprite, 0.4f));
+    }
+
+    /// <summary>어둡게 → 그림 교체 → 밝게 (합쳐서 seconds초)</summary>
+    private IEnumerator FadeBackground(Image image, Sprite sprite, float seconds)
+    {
+        Color dark = new Color(0.15f, 0.15f, 0.15f, 1f);
+        float half = seconds / 2f;
+        for (float t = 0f; t < half; t += Time.deltaTime)
+        {
+            image.color = Color.Lerp(Color.white, dark, t / half);
+            yield return null;
+        }
+        image.sprite = sprite;
+        for (float t = 0f; t < half; t += Time.deltaTime)
+        {
+            image.color = Color.Lerp(dark, Color.white, t / half);
+            yield return null;
+        }
+        image.color = Color.white;
+        bgRoutine = null;
+    }
+
     private static void SetX(RectTransform rt, float x)
     {
         if (rt != null) rt.anchoredPosition = new Vector2(x, rt.anchoredPosition.y);

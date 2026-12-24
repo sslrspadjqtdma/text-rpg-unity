@@ -27,6 +27,7 @@ public class GameResponse
     public string logId;               // battle 응답: AI 전투 리포트 요청에 씀
     public string text;                // ai_report 응답: {action:"ai_report", text}
     public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
+    public NewMapInfo newMap;          // summary.result "NEW_MAP"일 때만 옴
 
     /// <summary>
     /// 실제 서버 JSON은 키가 빠지거나 null이라 FromJson 뒤 string·객체·리스트가 null일 수 있습니다.
@@ -53,6 +54,7 @@ public class GameResponse
         completedQuests ??= new List<CompletedQuest>();
         completedQuests.RemoveAll(q => q == null);
         foreach (CompletedQuest q in completedQuests) { q.id ??= ""; q.title ??= ""; }
+        newMap ??= new NewMapInfo(); newMap.id ??= ""; newMap.name ??= "";
         shop ??= new List<ShopItem>();
         shop.RemoveAll(i => i == null);
         foreach (ShopItem i in shop) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
@@ -86,6 +88,9 @@ public class ShopItem
     public bool enabled;
     public string reason;  // enabled가 false일 때 이유
 }
+
+/// <summary>새로 발견한 모험 지역. id: grassland, moss_forest, rocky_ridge, ancient_gate</summary>
+[Serializable] public class NewMapInfo { public string id; public string name; }
 
 [Serializable] public class ServerError { public string code; public string message; }
 
