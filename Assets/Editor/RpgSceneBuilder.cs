@@ -208,11 +208,13 @@ public static class RpgSceneBuilder
         BuildStatus(root, gmSo);
         BuildQuest(root, gmSo);
         BuildTitle(root, viewSo, simSo, gmSo);
-        BuildCard(root, viewSo, "playerCard", 40f, true);
+        Set(gmSo, "playerCardButton", BuildCard(root, viewSo, "playerCard", 40f, true));
         BuildCard(root, viewSo, "enemyCard", 570f, false);
+        BuildShop(root, gmSo);
         BuildLog(root, simSo);
         BuildActions(root, gmSo);
         BuildStatPopup(root, gmSo);
+        BuildInfoPopup(root, gmSo);
 
         viewSo.ApplyModifiedPropertiesWithoutUndo();
         simSo.ApplyModifiedPropertiesWithoutUndo();
@@ -294,7 +296,7 @@ public static class RpgSceneBuilder
     }
 
     // 카드 y732 h676 폭 470: 배경 → 테두리 → 캐릭터 → 이름+Lv, HP 바
-    private static void BuildCard(RectTransform root, SerializedObject view, string field, float x, bool isPlayer)
+    private static Button BuildCard(RectTransform root, SerializedObject view, string field, float x, bool isPlayer)
     {
         const float cardH = 676f;
         var card = Rect(root, isPlayer ? "PlayerCard" : "EnemyCard", x, 732, 470, cardH);
@@ -347,7 +349,52 @@ public static class RpgSceneBuilder
             ko.gameObject.SetActive(false);
             Set(view, field + ".koLabel", ko.gameObject);
             card.gameObject.SetActive(false); // 적이 없으면 내 카드만 가운데
+            return null;
         }
+
+        // "눌러서 정보 보기": HP 바 아래와 테두리 안쪽(36) 사이에 22px 이상 남을 때만. 지금 배치는 2px라 생략됨
+        float barBottom = cardH - 86 + 48, innerBottom = cardH - 36;
+        if (innerBottom - barBottom >= 22)
+            Fit(Text(Rect(card, "InfoHint", 40, barBottom, 390, innerBottom - barBottom), "눌러서 정보 보기", 22, TextColor, TextAlignmentOptions.Center));
+
+        // 카드 전체를 누르는 투명 버튼 (맨 위)
+        var hit = Stretch(card, "InfoButton", 0, 0, 0, 0);
+        var hitImage = hit.gameObject.AddComponent<Image>();
+        hitImage.color = Color.clear;
+        var cardButton = hit.gameObject.AddComponent<Button>();
+        cardButton.transition = Selectable.Transition.None;
+        cardButton.targetGraphic = hitImage;
+        return cardButton;
+    }
+
+    // 상점 목록: 카드 자리(y732 h676, 폭 1000). 한 줄 84 x 7줄 = 588, 위아래 여백 44로 스크롤 없이 다 보임
+    private static void BuildShop(RectTransform root, SerializedObject gm)
+    {
+        const float rowH = 84f, rowsW = 912f;
+        var shop = Rect(root, "Shop", 40, 732, 1000, 676);
+        Sliced(shop, "UI/panel");
+
+        var rows = Rect(shop, "Rows", 44, 44, rowsW, rowH * 7);
+        var layout = rows.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.childControlWidth = true;
+        layout.childControlHeight = false;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
+        layout.spacing = 0;
+
+        // 줄: 이름(32)·effect(24) 왼쪽부터 | 구입 버튼 210
+        var row = Rect(rows, "ItemTemplate", 0, 0, rowsW, rowH);
+        Fit(Text(Rect(row, "Name", 16, 4, rowsW - 210 - 32, 44), "물약", 32, TextColor, TextAlignmentOptions.Left));
+        Fit(Text(Rect(row, "Effect", 16, 48, rowsW - 210 - 32, 32), "HP +50 회복 · 30G", 24, TextColor, TextAlignmentOptions.Left));
+        var buy = Rect(row, "Buy", rowsW - 210, 8, 210, 68);
+        ImageButton(buy, "UI/btn_gold");
+        Fit(Text(Stretch(buy, "Label", 16, 8, 16, 8), "30G", 30, TextColor, TextAlignmentOptions.Center));
+        row.gameObject.SetActive(false);
+
+        Set(gm, "shopRoot", shop.gameObject);
+        Set(gm, "shopContainer", rows);
+        Set(gm, "shopRowTemplate", row.gameObject);
+        shop.gameObject.SetActive(false);
     }
 
     // 로그 y1434 h280: 스크롤
@@ -439,6 +486,30 @@ public static class RpgSceneBuilder
         Text(Stretch(cancel, "Label", 10, 10, 10, 10), "돌아가기", 38, TextColor, TextAlignmentOptions.Center);
 
         Set(gm, "statPopup", popup.gameObject);
+        popup.gameObject.SetActive(false);
+    }
+
+    // 내 정보 창 (panel). 뒤쪽 클릭은 어두운 배경이 막음
+    private static void BuildInfoPopup(RectTransform root, SerializedObject gm)
+    {
+        var popup = Stretch(root, "InfoPopup", 0, 0, 0, 0);
+        popup.gameObject.AddComponent<Image>().color = new Color(0f, 0f, 0f, 0.65f);
+
+        var panel = Rect(popup, "Panel", 110, 560, 860, 800);
+        Sliced(panel, "UI/panel");
+        Set(gm, "infoTitle", Fit(Text(Rect(panel, "Title", 60, 48, 740, 64), "나그네 Lv.1", 44, NameColor, TextAlignmentOptions.Center)));
+
+        SerializedProperty lines = gm.FindProperty("infoLines");
+        lines.arraySize = 5;
+        string[] names = { "Weapon", "Armor", "AtkDef", "MaxHp", "Potions" };
+        for (int i = 0; i < 5; i++)
+            Set(gm, "infoLines.Array.data[" + i + "]", Fit(Text(Rect(panel, names[i], 70, 140 + i * 84, 720, 64), "-", 36, TextColor, TextAlignmentOptions.Left)));
+
+        var close = Rect(panel, "Close", 255, 640, 350, 112);
+        Set(gm, "infoCloseButton", ImageButton(close, "UI/btn_gray"));
+        Text(Stretch(close, "Label", 10, 10, 10, 10), "닫기", 38, TextColor, TextAlignmentOptions.Center);
+
+        Set(gm, "infoPopup", popup.gameObject);
         popup.gameObject.SetActive(false);
     }
 

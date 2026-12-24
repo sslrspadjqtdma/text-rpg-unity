@@ -26,6 +26,7 @@ public class GameResponse
     public List<CompletedQuest> completedQuests = new List<CompletedQuest>();
     public string logId;               // battle 응답: AI 전투 리포트 요청에 씀
     public string text;                // ai_report 응답: {action:"ai_report", text}
+    public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
 
     /// <summary>
     /// 실제 서버 JSON은 키가 빠지거나 null이라 FromJson 뒤 string·객체·리스트가 null일 수 있습니다.
@@ -52,6 +53,9 @@ public class GameResponse
         completedQuests ??= new List<CompletedQuest>();
         completedQuests.RemoveAll(q => q == null);
         foreach (CompletedQuest q in completedQuests) { q.id ??= ""; q.title ??= ""; }
+        shop ??= new List<ShopItem>();
+        shop.RemoveAll(i => i == null);
+        foreach (ShopItem i in shop) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
         return this;
     }
 
@@ -67,6 +71,20 @@ public class GameResponse
     public bool HasEnemy => enemy != null && !enemy.IsEmpty;
     public bool HasEncounter => encounter != null && !encounter.IsEmpty;
     public bool HasQuest => currentQuest != null && !string.IsNullOrEmpty(currentQuest.title);
+}
+
+/// <summary>상점 품목. 구입: {"action":"buy","itemId":id}</summary>
+[Serializable]
+public class ShopItem
+{
+    public string id;
+    public string name;
+    public string kind;    // potion, weapon, armor
+    public string effect;
+    public int price;
+    public bool equipped;
+    public bool enabled;
+    public string reason;  // enabled가 false일 때 이유
 }
 
 [Serializable] public class ServerError { public string code; public string message; }
@@ -99,6 +117,7 @@ public class PlayerState
     public string weapon, armor;
     public int hp, maxHp, stamina, maxStamina;
     public int gold, rating, arenaLeft;
+    public bool armored;   // 갑옷을 입었으면 마을·상점·모험의 idle을 player_armor로
 }
 
 [Serializable]

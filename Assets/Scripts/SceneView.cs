@@ -101,6 +101,7 @@ public class SceneView : MonoBehaviour
         if (enemyCard.root != null) enemyCard.root.gameObject.SetActive(show);
         SetX(playerCard.root, show ? LeftX : SoloX);
         SetX(enemyCard.root, RightX);
+        RefreshPlayerIdle(); // 적이 보이면(전투·발견) 갑옷 idle 대신 기본 idle
         if (!show) return;
 
         enemyCard.art = string.IsNullOrEmpty(enemy.art) ? "wolf" : enemy.art;
@@ -119,6 +120,13 @@ public class SceneView : MonoBehaviour
         SetPose(enemyCard, "idle");
     }
 
+    /// <summary>상점에서는 카드 자리에 목록을 놓으므로 두 카드를 숨깁니다. 다시 보일 때 적 카드는 ShowEnemy가 맞춥니다.</summary>
+    public void SetCardsVisible(bool show)
+    {
+        if (playerCard.root != null) playerCard.root.gameObject.SetActive(show);
+        if (!show && enemyCard.root != null) enemyCard.root.gameObject.SetActive(false);
+    }
+
     private static void SetX(RectTransform rt, float x)
     {
         if (rt != null) rt.anchoredPosition = new Vector2(x, rt.anchoredPosition.y);
@@ -127,6 +135,19 @@ public class SceneView : MonoBehaviour
     /* ---------- 포즈 ---------- */
 
     public void SetPlayerPose(string pose) => SetPose(playerCard, pose);
+
+    /// <summary>갑옷 착용. 적이 없을 때(마을·상점·모험)만 idle을 player_armor로 보여 줍니다.</summary>
+    public void SetArmored(bool value)
+    {
+        armored = value;
+        RefreshPlayerIdle();
+    }
+
+    private void RefreshPlayerIdle()
+    {
+        if (playerCard.pose == "idle" && playerCard.poseRoutine == null && playerCard.character != null)
+            playerCard.character.sprite = PoseSprite(playerCard.art, "idle");
+    }
     public void SetEnemyPose(string pose) => SetPose(enemyCard, pose);
 
     /// <summary>몬스터 발견: growl(늑대)·taunt(도깨비)를 0.8초 보여 주고 idle.</summary>
@@ -144,6 +165,16 @@ public class SceneView : MonoBehaviour
         if (card.character != null) card.character.sprite = PoseSprite(card.art, pose);
     }
 
+    private bool armored;
+
+    private Sprite PoseSprite(string art, string pose)
+    {
+        // pose 이름은 "idle"로 두어 숨쉬기는 그대로, 그림만 갑옷으로
+        if (pose == "idle" && art == "player" && armored && !EnemyVisible)
+            return Load("Art/player_armor") ?? Load("Art/player_idle");
+        return Load("Art/" + art + "_" + pose) ?? Load("Art/" + art + "_idle");
+    }
+
     private void HoldPose(CardView card, string pose, float seconds)
     {
         SetPose(card, pose);
@@ -155,11 +186,6 @@ public class SceneView : MonoBehaviour
         yield return new WaitForSeconds(seconds);
         card.poseRoutine = null;
         SetPose(card, "idle");
-    }
-
-    private Sprite PoseSprite(string art, string pose)
-    {
-        return Load("Art/" + art + "_" + pose) ?? Load("Art/" + art + "_idle");
     }
 
     private bool HasPose(string art, string pose) => Load("Art/" + art + "_" + pose) != null;

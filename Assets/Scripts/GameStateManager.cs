@@ -48,8 +48,20 @@ public class GameStateManager : MonoBehaviour
     [SerializeField] private Transform actionContainer;   // Horizontal Layout Group
     [SerializeField] private Button actionButtonTemplate; // 꺼 둔 버튼. 자식 TMP_Text 2개: 라벨, 힌트
 
+    [Header("상점 목록 (scene \"shop\", 카드 자리)")]
+    [SerializeField] private GameObject shopRoot;
+    [SerializeField] private Transform shopContainer;      // Vertical Layout Group
+    [SerializeField] private GameObject shopRowTemplate;   // 꺼 둔 줄. 자식: Icon(Image), Name, Effect(TMP), Buy(Button + TMP)
+
     [Header("AI 전투 리포트 (제목판 오른쪽 badge)")]
     [SerializeField] private Button reportButton;
+
+    [Header("내 정보 창 (내 카드를 누르면, 마을·모험에서만)")]
+    [SerializeField] private Button playerCardButton;
+    [SerializeField] private GameObject infoPopup;
+    [SerializeField] private TMP_Text infoTitle;
+    [SerializeField] private TMP_Text[] infoLines = new TMP_Text[5]; // 무기, 갑옷, 공격·방어, 최대 HP, 물약
+    [SerializeField] private Button infoCloseButton;
 
     [Header("능력치 팝업")]
     [SerializeField] private GameObject statPopup;
@@ -67,6 +79,10 @@ public class GameStateManager : MonoBehaviour
 
     private readonly List<Button> actionButtons = new List<Button>();
     private readonly List<bool> actionEnabled = new List<bool>();
+    private readonly List<GameObject> shopRows = new List<GameObject>();
+    private readonly List<Button> shopButtons = new List<Button>();
+    private readonly List<bool> shopEnabled = new List<bool>();
+    private static readonly Color GoldColor = Hex("#FFD76A");
     private readonly int[] statPoints = new int[3];
     private GameResponse current;
     private Phase phase = Phase.Idle;
@@ -87,8 +103,13 @@ public class GameStateManager : MonoBehaviour
             statPointsButton.gameObject.SetActive(false);
         }
         SetupStatPopup();
+        if (playerCardButton != null) playerCardButton.onClick.AddListener(OpenInfoPopup);
+        if (infoCloseButton != null) infoCloseButton.onClick.AddListener(() => infoPopup.SetActive(false));
+        if (infoPopup != null) infoPopup.SetActive(false);
         if (questRoot != null) questRoot.SetActive(false);
         if (actionButtonTemplate != null) actionButtonTemplate.gameObject.SetActive(false);
+        if (shopRowTemplate != null) shopRowTemplate.SetActive(false);
+        if (shopRoot != null) shopRoot.SetActive(false);
         Sync(); // React가 토큰을 붙여 login을 보내 줍니다.
     }
 
@@ -109,6 +130,13 @@ public class GameStateManager : MonoBehaviour
     }
 
     private void Sync() => Send("{\"action\":\"login\"}");
+
+    /// <summary>상점 구입 버튼이 부릅니다.</summary>
+    private void Buy(string itemId)
+    {
+        if (phase != Phase.Idle) return;
+        Send("{\"action\":\"buy\",\"itemId\":\"" + itemId.Replace("\\", "").Replace("\"", "") + "\"}");
+    }
 
     private void RequestReport()
     {
@@ -191,6 +219,7 @@ public class GameStateManager : MonoBehaviour
         PlayerState s = r.nextState;
 
         sceneView.ShowPlayer(s);
+        sceneView.SetArmored(s.armored);
         if (r.HasEnemy)
         {
             // 방금 끝난 전투(승리 포즈, 처치 표시)는 다음 행동 전까지 그대로 둡니다.
@@ -221,6 +250,7 @@ public class GameStateManager : MonoBehaviour
         }
 
         BuildActions(r.nextActions);
+        BuildShop(r.scene == "shop" ? r.shop : null);
         SetPhase(Phase.Idle);
     }
 
@@ -228,9 +258,12 @@ public class GameStateManager : MonoBehaviour
     private void ShowSceneView(GameResponse r)
     {
         bool encounter = r.scene == "encounter" && r.HasEncounter;
+        bool shop = r.scene == "shop";
         sceneView.ShowEnemy(encounter ? r.encounter : null);
+        sceneView.SetCardsVisible(!shop); // 상점이면 카드 대신 목록
+        if (shopRoot != null) shopRoot.SetActive(shop);
         sceneView.SetPlayerPose("idle");
-        sceneView.SetTitle(r.scene == "town" ? "마을" : encounter ? "몬스터 발견" : "모험");
+        sceneView.SetTitle(r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : encounter ? "몬스터 발견" : "모험");
     }
 
     private void ClearBattleView()
@@ -294,6 +327,51 @@ public class GameStateManager : MonoBehaviour
         actionEnabled.Add(enabled);
     }
 
+    /* ---------- 상점 목록 ---------- */
+
+    private void BuildShop(List<ShopItem> items)
+    {
+        foreach (GameObject row in shopRows) Destroy(row);
+        shopRows.Clear();
+        shopButtons.Clear();
+        shopEnabled.Clear();
+        if (items == null || shopContainer == null || shopRowTemplate == null) return;
+
+        foreach (ShopItem item in items)
+        {
+            GameObject row = Instantiate(shopRowTemplate, shopContainer);
+            row.SetActive(true);
+            row.name = "Item_" + item.id;
+
+            var name = row.transform.Find("Name")?.GetComponent<TMP_Text>();
+            if (name != null)
+            {
+                name.text = item.name;
+                name.color = item.equipped ? GoldColor : TextColor; // 장착 중이면 금색
+            }
+            // 살 수 없어도 가격은 effect 옆에 표시
+            SetText(row.transform.Find("Effect")?.GetComponent<TMP_Text>(), item.effect + " · " + item.price + "G");
+
+            var buy = row.transform.Find("Buy")?.GetComponent<Button>();
+            if (buy != null)
+            {
+                Sprite bg = Resources.Load<Sprite>(item.enabled ? "UI/btn_gold" : "UI/btn_gray");
+                if (bg != null && buy.image != null) buy.image.sprite = bg;
+                TMP_Text label = buy.GetComponentInChildren<TMP_Text>(true);
+                if (label != null)
+                {
+                    label.text = item.enabled ? item.price + "G" : item.reason;
+                    label.color = item.enabled ? TextColor : DimTextColor;
+                }
+                string id = item.id;
+                buy.onClick.AddListener(() => Buy(id));
+                shopButtons.Add(buy);
+                shopEnabled.Add(item.enabled);
+            }
+            shopRows.Add(row);
+        }
+    }
+
     /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion=red / flee=gold / town=gray</summary>
     private static string ButtonSprite(string id)
     {
@@ -302,7 +380,7 @@ public class GameStateManager : MonoBehaviour
             case "adventure": case "explore": return "btn_green";
             case "sleep": case "rest": return "btn_blue";
             case "battle": case "potion": return "btn_red";
-            case "flee": return "btn_gold";
+            case "flee": case "shop": return "btn_gold";
             default: return "btn_gray";
         }
     }
@@ -312,9 +390,32 @@ public class GameStateManager : MonoBehaviour
         phase = next;
         bool idle = next == Phase.Idle;
         for (int i = 0; i < actionButtons.Count; i++) actionButtons[i].interactable = idle && actionEnabled[i];
+        for (int i = 0; i < shopButtons.Count; i++) shopButtons[i].interactable = idle && shopEnabled[i]; // 요청 중에는 구입도 잠금
         if (statPointsButton != null) statPointsButton.interactable = idle;
         if (reportButton != null) reportButton.interactable = idle;
         if (!idle && statPopup != null) statPopup.SetActive(false);
+        if (!idle && infoPopup != null) infoPopup.SetActive(false);
+    }
+
+    /* ---------- 내 정보 창 ---------- */
+
+    /// <summary>이미 받은 nextState만 보여 줍니다. 서버 요청 없음. 전투·몬스터 발견·요청 중에는 열지 않음.</summary>
+    private void OpenInfoPopup()
+    {
+        if (phase != Phase.Idle || current == null || infoPopup == null || battleShown) return;
+        if (current.scene != "town" && current.scene != "adventure") return;
+        PlayerState s = current.nextState;
+        SetText(infoTitle, s.nickname + " <size=75%>Lv." + s.level + "</size>");
+        string[] values =
+        {
+            "무기: " + s.weapon,
+            "갑옷: " + s.armor,
+            "공격 " + s.atk + " · 방어 " + s.def + " <size=75%>(장비 포함)</size>",
+            "최대 HP: " + s.maxHp,
+            "물약: " + s.potions + "개",
+        };
+        for (int i = 0; i < infoLines.Length && i < values.Length; i++) SetText(infoLines[i], values[i]);
+        infoPopup.SetActive(true);
     }
 
     /* ---------- 능력치 팝업 ---------- */

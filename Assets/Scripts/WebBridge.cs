@@ -135,7 +135,7 @@ public class WebBridge : MonoBehaviour
     // ------------------------------------------------------------------
 
     [Serializable] private class StatPoints { public int atk, def, maxHp; }
-    [Serializable] private class ActionRequest { public string action; public StatPoints stats; }
+    [Serializable] private class ActionRequest { public string action; public StatPoints stats; public string itemId; }
 
     private class MockServer
     {
@@ -144,6 +144,14 @@ public class WebBridge : MonoBehaviour
         private string scene = "town";
         private int day = 1, level = 1, exp = 0, hp = 100, maxHp = 100, stamina = 100, gold = 100, potions = 2;
         private int atk = 24, def = 10, statPoints = 3; // 능력치 팝업을 바로 시험할 수 있게 3포인트로 시작
+        private int weaponTier, armorTier; // 0 = 기본 장비, 1~3 = w1~w3 / a1~a3
+
+        // 상점 (Players.gs ITEMS와 같은 이름·값·가격). 물약 값은 임시
+        private static readonly string[] WeaponNames = { "낡은 검", "청동검", "강철검", "참마검" };
+        private static readonly string[] ArmorNames = { "누비옷", "가죽 갑옷", "철갑옷", "두정갑" };
+        private static readonly int[] WeaponValues = { 0, 4, 9, 16 }, WeaponPrices = { 0, 120, 300, 700 };
+        private static readonly int[] ArmorValues = { 0, 4, 9, 16 }, ArmorPrices = { 0, 100, 280, 650 };
+        private const int PotionPrice = 30, MaxPotions = 9;
         private bool restUsed;
         private EncounterInfo encounter;
         private int questProgress;
@@ -172,6 +180,11 @@ public class WebBridge : MonoBehaviour
                     break;
                 case "adventure": scene = "adventure"; Text(r, "초원 길목에 들어섰습니다."); break;
                 case "town": scene = "town"; Text(r, "산마을로 돌아왔습니다."); break;
+                case "shop": scene = "shop"; Text(r, "상점에 들어섰습니다."); break;
+                case "buy":
+                    string buyError = Buy(r, request.itemId ?? "");
+                    if (buyError != null) return Fail("CANNOT_BUY", buyError);
+                    break;
                 case "sleep":
                     day++; hp = maxHp; stamina = 100; restUsed = false;
                     Text(r, day + "일차 아침이 밝았습니다. HP와 기력을 모두 회복했습니다.");
@@ -238,6 +251,9 @@ public class WebBridge : MonoBehaviour
                 actions.Add(json + "}");
             }
             parts.Add("\"nextActions\":[" + string.Join(",", actions) + "]");
+            var shop = new List<string>();
+            foreach (ShopItem item in r.shop) shop.Add(JsonUtility.ToJson(item));
+            parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 상점이 아니면 []
             return "{" + string.Join(",", parts) + "}";
         }
 
@@ -330,31 +346,82 @@ public class WebBridge : MonoBehaviour
             r.currentQuest = new QuestInfo { id = "q_002", title = "일반 전투 1승", progress = Mathf.Min(questProgress, 1), goal = 1, rewardGold = 30 };
             r.nextState = new PlayerState
             {
-                nickname = "에디터", day = day, location = scene == "town" ? "산마을" : "초원 길목", mapId = "grassland",
-                level = level, exp = exp, expToNext = level * 50, atk = atk, def = def, statPoints = statPoints, potions = potions,
-                weapon = "낡은 검", armor = "누비옷", hp = hp, maxHp = maxHp, stamina = stamina, maxStamina = 100,
+                nickname = "에디터", day = day, location = scene == "town" ? "산마을" : scene == "shop" ? "상점" : "초원 길목", mapId = "grassland",
+                level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier], def = def + ArmorValues[armorTier],
+                statPoints = statPoints, potions = potions,
+                weapon = WeaponNames[weaponTier], armor = ArmorNames[armorTier], armored = armorTier > 0,
+                hp = hp, maxHp = maxHp, stamina = stamina, maxStamina = 100,
                 gold = gold, rating = 1000, arenaLeft = 5,
             };
-            string[] ids = scene == "town" ? new[] { "adventure", "sleep" }
+            string[] ids = scene == "town" ? new[] { "adventure", "shop", "sleep" }
+                : scene == "shop" ? new[] { "town" }
                 : scene == "adventure" ? new[] { "explore", "rest", "potion", "town" }
                 : new[] { "battle", "flee", "potion" };
             var labels = new Dictionary<string, string>
             {
                 { "adventure", "모험" }, { "sleep", "취침" }, { "explore", "탐색" }, { "rest", "휴식" },
                 { "potion", "물약 사용" }, { "town", "마을로" }, { "battle", "전투" }, { "flee", "도망가기" },
+                { "shop", "상점" },
             };
+            r.shop = scene == "shop" ? ShopItems() : new List<ShopItem>();
             r.nextActions = new List<ActionInfo>();
             foreach (var id in ids)
             {
                 bool enabled = !(id == "potion" && (potions < 1 || hp >= maxHp)) && !(id == "rest" && restUsed)
                                && !((id == "explore" || id == "battle") && stamina < 10);
+                string hint = id == "potion" ? "HP +50 · " + potions + "개" : "";
+                string reason = "지금은 사용할 수 없음";
+                if (id == "shop") hint = "장비·물약";
                 r.nextActions.Add(new ActionInfo
                 {
-                    id = id, label = labels[id], hint = id == "potion" ? "HP +50 · " + potions + "개" : "",
-                    enabled = enabled, reason = enabled ? "" : "지금은 사용할 수 없음",
+                    id = id, label = labels[id], hint = hint,
+                    enabled = enabled, reason = enabled ? "" : reason,
                 });
             }
         }
+
+        /// <summary>구입. 실패하면 이유 문구, 성공하면 null.</summary>
+        private string Buy(GameResponse r, string itemId)
+        {
+            if (scene != "shop") return "상점에서만 살 수 있습니다.";
+            ShopItem item = ShopItems().Find(i => i.id == itemId);
+            if (item == null) return "없는 품목입니다.";
+            if (!item.enabled) return item.reason;
+            gold -= item.price;
+            if (item.kind == "potion") potions++;
+            else if (item.kind == "weapon") weaponTier = itemId[1] - '0';
+            else armorTier = itemId[1] - '0';
+            Text(r, item.name + "을(를) 샀습니다. (-" + item.price + "G)");
+            return null;
+        }
+
+        /// <summary>서버 shop 배열과 같은 모양: {id,name,kind,effect,price,equipped,enabled,reason}</summary>
+        private List<ShopItem> ShopItems()
+        {
+            var items = new List<ShopItem>();
+            bool potionFull = potions >= MaxPotions;
+            items.Add(new ShopItem
+            {
+                id = "p1", name = "물약", kind = "potion", effect = "HP +50 회복", price = PotionPrice,
+                enabled = !potionFull && gold >= PotionPrice, reason = potionFull ? "더 들 수 없음" : "골드 부족",
+            });
+            for (int i = 1; i <= 3; i++)
+            {
+                items.Add(Gear("w" + i, WeaponNames[i], "weapon", "공격력 +" + WeaponValues[i], WeaponPrices[i], weaponTier == i));
+            }
+            for (int i = 1; i <= 3; i++)
+            {
+                items.Add(Gear("a" + i, ArmorNames[i], "armor", "방어력 +" + ArmorValues[i], ArmorPrices[i], armorTier == i));
+            }
+            foreach (ShopItem item in items) if (item.enabled) item.reason = "";
+            return items;
+        }
+
+        private ShopItem Gear(string id, string name, string kind, string effect, int price, bool equipped) => new ShopItem
+        {
+            id = id, name = name, kind = kind, effect = effect, price = price, equipped = equipped,
+            enabled = !equipped && gold >= price, reason = equipped ? "장착 중" : "골드 부족",
+        };
 
         private static string Fail(string code, string message) =>
             "{\"ok\":false,\"error\":{\"code\":" + Q(code) + ",\"message\":" + Q(message) + "}}";
