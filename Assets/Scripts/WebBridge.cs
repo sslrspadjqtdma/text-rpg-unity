@@ -135,7 +135,7 @@ public class WebBridge : MonoBehaviour
     // ------------------------------------------------------------------
 
     [Serializable] private class StatPoints { public int atk, def, maxHp; }
-    [Serializable] private class ActionRequest { public string action; public StatPoints stats; public string itemId; }
+    [Serializable] private class ActionRequest { public string action; public StatPoints stats; public string itemId; public string opponent; }
 
     private class MockServer
     {
@@ -146,6 +146,14 @@ public class WebBridge : MonoBehaviour
         private int atk = 24, def = 10, statPoints = 3; // 능력치 팝업을 바로 시험할 수 있게 3포인트로 시작
         private int weaponTier, armorTier; // 0 = 기본 장비, 1~3 = w1~w3 / a1~a3
         private int mapIndex, exploreCount; // 탐색 3번째마다 다음 지역으로, 취침하면 grassland
+
+        // 아레나: 상대 4명(봇), 도전하면 승·패를 번갈아 냄
+        private int rating = 1000, arenaLeft = 5, pvpCount;
+        private const int ArenaLimit = 5, RatingStep = 16, ArenaCost = 25, ArenaWinGold = 50;
+        private static readonly string[] OpponentNames = { "백전노장", "철벽수호자", "바람검객", "초보모험가" };
+        private readonly int[] opponentLevels = { 7, 5, 4, 2 };
+        private readonly int[] opponentRatings = { 1180, 1090, 1030, 960 };
+        private readonly List<ArenaHistory> history = new List<ArenaHistory>();
         private static readonly string[] MapIds = { "grassland", "moss_forest", "rocky_ridge", "ancient_gate" };
         private static readonly string[] MapNames = { "초원 길목", "이끼 숲", "바람 바위산", "고대 석문" };
 
@@ -184,6 +192,11 @@ public class WebBridge : MonoBehaviour
                 case "adventure": scene = "adventure"; Text(r, "초원 길목에 들어섰습니다."); break;
                 case "town": scene = "town"; Text(r, "산마을로 돌아왔습니다."); break;
                 case "shop": scene = "shop"; Text(r, "상점에 들어섰습니다."); break;
+                case "arena": scene = "arena"; Text(r, "아레나 관중석이 술렁입니다."); break;
+                case "pvp_battle":
+                    string pvpError = PvpBattle(r, request.opponent ?? "");
+                    if (pvpError != null) return Fail("CANNOT_CHALLENGE", pvpError);
+                    break;
                 case "buy":
                     string buyError = Buy(r, request.itemId ?? "");
                     if (buyError != null) return Fail("CANNOT_BUY", buyError);
@@ -258,6 +271,7 @@ public class WebBridge : MonoBehaviour
             var shop = new List<string>();
             foreach (ShopItem item in r.shop) shop.Add(JsonUtility.ToJson(item));
             parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 상점이 아니면 []
+            parts.Add("\"arena\":" + (r.arena != null ? JsonUtility.ToJson(r.arena) : "null")); // 아레나가 아니면 null
             return "{" + string.Join(",", parts) + "}";
         }
 
@@ -301,6 +315,98 @@ public class WebBridge : MonoBehaviour
             r.events.Add(new BattleEvent { step = 1, type = "TEXT", text = "수풀이 크게 흔들립니다." });
             r.events.Add(new BattleEvent { step = 2, type = "TEXT", text = "Lv." + level + " " + encounter.name + " 발견!" });
             if (elite) r.events.Add(new BattleEvent { step = 3, type = "WARN", text = "강한 몬스터입니다! 이기면 골드와 경험치를 2배로 얻습니다." });
+        }
+
+        /// <summary>battle과 같은 모양. enemy.art는 "player", 마지막 event는 레이팅 변화 TEXT, 끝나면 마을.</summary>
+        private string PvpBattle(GameResponse r, string opponent)
+        {
+            if (scene != "arena") return "아레나에서만 도전할 수 있습니다.";
+            int index = Array.IndexOf(OpponentNames, opponent);
+            if (index < 0) return "없는 상대입니다.";
+            if (arenaLeft < 1) return "오늘 도전 횟수를 다 썼습니다.";
+            if (stamina < ArenaCost) return "기력이 부족합니다.";
+            arenaLeft--;
+            stamina -= ArenaCost;
+
+            bool win = pvpCount++ % 2 == 0; // 승, 패 번갈아
+            int enemyMax = 100 + opponentLevels[index] * 5, enemyHp = enemyMax, myHp = hp;
+            for (int turn = 1; turn <= 8 && enemyHp > 0 && myHp > 0; turn++)
+            {
+                bool skill = turn % 3 == 0;
+                int dmg = (win ? 30 : 12) + (skill ? 10 : 0);
+                enemyHp = Mathf.Max(0, enemyHp - dmg);
+                r.events.Add(new BattleEvent
+                {
+                    step = r.events.Count + 1, actor = "player", target = "enemy", type = skill ? "SKILL" : "ATTACK",
+                    value = dmg, targetHp = enemyHp, text = (skill ? "필살기 [일섬]!" : "날카로운 일격이 명중했습니다!") + " (-" + dmg + ")",
+                });
+                if (enemyHp <= 0) break;
+                int back = (win ? 8 : 24) + (skill ? 6 : 0);
+                myHp = Mathf.Max(0, myHp - back);
+                r.events.Add(new BattleEvent
+                {
+                    step = r.events.Count + 1, actor = "enemy", target = "player", type = skill ? "SKILL" : "ATTACK",
+                    value = back, targetHp = myHp, text = opponent + (skill ? "의 강한 일격!" : "의 반격!") + " (-" + back + ")",
+                });
+            }
+            int delta = win ? RatingStep : -RatingStep;
+            r.events.Add(new BattleEvent
+            {
+                step = r.events.Count + 1, type = "TEXT",
+                text = "레이팅 " + rating + " → " + (rating + delta) + " (" + (delta > 0 ? "+" : "") + delta + ")",
+            });
+            rating += delta;
+            history.Insert(0, new ArenaHistory { role = "attack", opponent = opponent, result = win ? "WIN" : "LOSE", ratingDelta = delta });
+            if (history.Count > 7) history.RemoveAt(7);
+
+            r.player = new BattlePlayer { name = "에디터", level = level, startHp = hp, maxHp = maxHp };
+            r.enemy = new EncounterInfo { name = opponent, level = opponentLevels[index], startHp = enemyMax, maxHp = enemyMax, art = "player" };
+            r.summary = new Summary { result = win ? "WIN" : "LOSE", goldDelta = win ? ArenaWinGold : 0 };
+            hp = Mathf.Max(1, myHp); // 받은 피해를 남김
+            gold += r.summary.goldDelta;
+            r.logId = "a_mock_pvp_" + pvpCount;
+            scene = "town";
+            return null;
+        }
+
+        /// <summary>서버 arena 객체와 같은 모양</summary>
+        private ArenaInfo ArenaView()
+        {
+            var view = new ArenaInfo { left = arenaLeft, limit = ArenaLimit, cost = ArenaCost, rating = rating };
+            bool canFight = arenaLeft > 0 && stamina >= ArenaCost;
+            for (int i = 0; i < OpponentNames.Length; i++)
+            {
+                view.opponents.Add(new ArenaOpponent
+                {
+                    name = OpponentNames[i], level = opponentLevels[i], rating = opponentRatings[i], isBot = true,
+                    enabled = canFight, reason = canFight ? "" : arenaLeft < 1 ? "횟수 없음" : "기력 부족",
+                });
+            }
+            var all = new List<ArenaRank> { new ArenaRank { name = "에디터", level = level, rating = rating, isMe = true } };
+            for (int i = 0; i < OpponentNames.Length; i++)
+                all.Add(new ArenaRank { name = OpponentNames[i], level = opponentLevels[i], rating = opponentRatings[i] });
+            all.Add(new ArenaRank { name = "산마을수호자", level = 9, rating = 1240 });
+            all.Add(new ArenaRank { name = "새내기", level = 1, rating = 900 });
+            all.Add(new ArenaRank { name = "떠돌이", level = 3, rating = 940 });
+            all.Sort((a, b) => b.rating.CompareTo(a.rating));
+            for (int i = 0; i < all.Count; i++)
+            {
+                all[i].rank = i + 1;
+                if (all[i].isMe) view.myRank = i + 1;
+            }
+            view.ranking = all.GetRange(0, Mathf.Min(7, all.Count));
+            view.history = new List<ArenaHistory>(history);
+            // 주간 시즌: 월요일 ~ 일요일
+            DateTime today = DateTime.Today;
+            DateTime monday = today.AddDays(-(((int)today.DayOfWeek + 6) % 7)), sunday = monday.AddDays(6);
+            view.season = new SeasonInfo
+            {
+                start = monday.ToString("yyyy-MM-dd"), end = sunday.ToString("yyyy-MM-dd"),
+                daysLeft = (sunday - today).Days + 1,
+                label = monday.ToString("M.d") + " ~ " + sunday.ToString("M.d"),
+                lastWinner = "산마을수호자 1240점",
+            };
+            return view;
         }
 
         private void Battle(GameResponse r)
@@ -360,14 +466,15 @@ public class WebBridge : MonoBehaviour
             r.currentQuest = new QuestInfo { id = "q_002", title = "일반 전투 1승", progress = Mathf.Min(questProgress, 1), goal = 1, rewardGold = 30 };
             r.nextState = new PlayerState
             {
-                nickname = "에디터", day = day, location = scene == "town" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
+                nickname = "에디터", day = day, location = scene == "town" || scene == "arena" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
                 level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier], def = def + ArmorValues[armorTier],
                 statPoints = statPoints, potions = potions,
                 weapon = WeaponNames[weaponTier], armor = ArmorNames[armorTier], armored = armorTier > 0,
                 hp = hp, maxHp = maxHp, stamina = stamina, maxStamina = 100,
-                gold = gold, rating = 1000, arenaLeft = 5,
+                gold = gold, rating = rating, arenaLeft = arenaLeft,
             };
-            string[] ids = scene == "town" ? new[] { "adventure", "shop", "sleep" }
+            string[] ids = scene == "town" ? new[] { "adventure", "shop", "arena", "sleep" }
+                : scene == "arena" ? new[] { "town" }
                 : scene == "shop" ? new[] { "town" }
                 : scene == "adventure" ? new[] { "explore", "rest", "potion", "town" }
                 : new[] { "battle", "flee", "potion" };
@@ -375,9 +482,10 @@ public class WebBridge : MonoBehaviour
             {
                 { "adventure", "모험" }, { "sleep", "취침" }, { "explore", "탐색" }, { "rest", "휴식" },
                 { "potion", "물약 사용" }, { "town", "마을로" }, { "battle", "전투" }, { "flee", "도망가기" },
-                { "shop", "상점" },
+                { "shop", "상점" }, { "arena", "아레나" },
             };
             r.shop = scene == "shop" ? ShopItems() : new List<ShopItem>();
+            r.arena = scene == "arena" ? ArenaView() : null;
             r.nextActions = new List<ActionInfo>();
             foreach (var id in ids)
             {
@@ -386,6 +494,7 @@ public class WebBridge : MonoBehaviour
                 string hint = id == "potion" ? "HP +50 · " + potions + "개" : "";
                 string reason = "지금은 사용할 수 없음";
                 if (id == "shop") hint = "장비·물약";
+                if (id == "arena") hint = "남은 " + arenaLeft + "회";
                 r.nextActions.Add(new ActionInfo
                 {
                     id = id, label = labels[id], hint = hint,

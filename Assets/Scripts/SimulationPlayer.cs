@@ -70,6 +70,7 @@ public class SimulationPlayer : MonoBehaviour
 
         string outcome = result.summary != null ? result.summary.result : "";
         bool battle = result.HasEnemy;
+        string battleTitle = result.action == "pvp_battle" ? "아레나" : "전투";
         LastWasBattle = battle;
         int playerHp = result.nextState != null ? result.nextState.hp : 0;
         int enemyHp = 0;
@@ -82,7 +83,7 @@ public class SimulationPlayer : MonoBehaviour
             enemyHp = result.enemy.startHp > 0 ? result.enemy.startHp : result.enemy.maxHp;
             sceneView.SetPlayerHp(playerHp, playerMax);
             sceneView.ShowEnemy(result.enemy, enemyHp);
-            sceneView.SetTitle("전투");
+            sceneView.SetTitle(battleTitle);
         }
         else if (outcome == "MONSTER" && result.HasEncounter)
         {
@@ -103,7 +104,7 @@ public class SimulationPlayer : MonoBehaviour
                 {
                     turn++;
                     enemyHp = e.targetHp;
-                    sceneView.SetTitle("전투 · " + turn + "턴");
+                    sceneView.SetTitle(battleTitle + " · " + turn + "턴");
                 }
                 else
                 {

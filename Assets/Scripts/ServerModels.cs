@@ -28,6 +28,7 @@ public class GameResponse
     public string text;                // ai_report 응답: {action:"ai_report", text}
     public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
     public NewMapInfo newMap;          // summary.result "NEW_MAP"일 때만 옴
+    public ArenaInfo arena;            // scene "arena"일 때만 옴 (다른 장면은 null)
 
     /// <summary>
     /// 실제 서버 JSON은 키가 빠지거나 null이라 FromJson 뒤 string·객체·리스트가 null일 수 있습니다.
@@ -54,6 +55,18 @@ public class GameResponse
         completedQuests ??= new List<CompletedQuest>();
         completedQuests.RemoveAll(q => q == null);
         foreach (CompletedQuest q in completedQuests) { q.id ??= ""; q.title ??= ""; }
+        arena ??= new ArenaInfo();
+        arena.season ??= new SeasonInfo();
+        arena.season.start ??= ""; arena.season.end ??= ""; arena.season.label ??= ""; arena.season.lastWinner ??= "";
+        arena.opponents ??= new List<ArenaOpponent>();
+        arena.opponents.RemoveAll(o => o == null);
+        foreach (ArenaOpponent o in arena.opponents) { o.name ??= ""; o.reason ??= ""; }
+        arena.ranking ??= new List<ArenaRank>();
+        arena.ranking.RemoveAll(k => k == null);
+        foreach (ArenaRank k in arena.ranking) k.name ??= "";
+        arena.history ??= new List<ArenaHistory>();
+        arena.history.RemoveAll(h => h == null);
+        foreach (ArenaHistory h in arena.history) { h.role ??= ""; h.opponent ??= ""; h.result ??= ""; }
         newMap ??= new NewMapInfo(); newMap.id ??= ""; newMap.name ??= "";
         shop ??= new List<ShopItem>();
         shop.RemoveAll(i => i == null);
@@ -91,6 +104,24 @@ public class ShopItem
 
 /// <summary>새로 발견한 모험 지역. id: grassland, moss_forest, rocky_ridge, ancient_gate</summary>
 [Serializable] public class NewMapInfo { public string id; public string name; }
+
+/// <summary>아레나. 도전: {"action":"pvp_battle","opponent":닉네임}</summary>
+[Serializable]
+public class ArenaInfo
+{
+    public int left, limit, cost, rating, myRank;
+    public List<ArenaOpponent> opponents = new List<ArenaOpponent>(); // 최대 4
+    public List<ArenaRank> ranking = new List<ArenaRank>();           // 최대 7
+    public List<ArenaHistory> history = new List<ArenaHistory>();     // 최대 7
+    public SeasonInfo season = new SeasonInfo();                      // 주간 시즌
+}
+
+/// <summary>예: label "12.21 ~ 12.27", lastWinner "히히 1234점" 또는 ""</summary>
+[Serializable] public class SeasonInfo { public string start, end; public int daysLeft; public string label, lastWinner; }
+
+[Serializable] public class ArenaOpponent { public string name; public int level, rating; public bool isBot, enabled; public string reason; }
+[Serializable] public class ArenaRank { public int rank; public string name; public int level, rating; public bool isMe; }
+[Serializable] public class ArenaHistory { public string role; public string opponent; public string result; public int ratingDelta; }
 
 [Serializable] public class ServerError { public string code; public string message; }
 

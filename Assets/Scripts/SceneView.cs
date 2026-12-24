@@ -28,6 +28,7 @@ public class SceneView : MonoBehaviour
 
         [NonSerialized] public string art = "player";
         [NonSerialized] public string pose = "idle";
+        [NonSerialized] public bool dimmed; // ko 그림이 없어 hit을 어둡게 쓰는 중
         [NonSerialized] public Vector2 basePos;
         [NonSerialized] public Vector2 offset;
         [NonSerialized] public int hp, maxHp;
@@ -44,6 +45,7 @@ public class SceneView : MonoBehaviour
     private static readonly Color EliteNameColor = Hex("#FF8A78");
     private static readonly Color SkillColor = Hex("#D9A8FF");
     private static readonly Color HitFlash = new Color(1f, 0.35f, 0.35f);
+    private static readonly Color KoDim = new Color(0.4f, 0.4f, 0.4f, 1f);
 
     private readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>();
 
@@ -97,7 +99,7 @@ public class SceneView : MonoBehaviour
     /// <summary>적 카드를 보이거나(null이면) 숨기고, 카드 위치를 맞춥니다. 적이 없으면 내 카드만 가운데.</summary>
     public void ShowEnemy(EncounterInfo enemy, int hp = -1)
     {
-        bool show = enemy != null && !enemy.IsEmpty;
+        bool show = enemy != null && !enemy.IsEmpty && cardsVisible; // 목록 화면에서는 적 카드를 켜지 않음
         if (enemyCard.root != null) enemyCard.root.gameObject.SetActive(show);
         SetX(playerCard.root, show ? LeftX : SoloX);
         SetX(enemyCard.root, RightX);
@@ -105,6 +107,13 @@ public class SceneView : MonoBehaviour
         if (!show) return;
 
         enemyCard.art = string.IsNullOrEmpty(enemy.art) ? "wolf" : enemy.art;
+        // 아레나 상대(art "player")는 주인공 그림을 좌우로 뒤집어 왼쪽을 보게 함. 배경은 bg_player
+        if (enemyCard.character != null)
+        {
+            Vector3 scale = enemyCard.character.rectTransform.localScale;
+            scale.x = enemyCard.art == "player" ? -Mathf.Abs(scale.x) : Mathf.Abs(scale.x);
+            enemyCard.character.rectTransform.localScale = scale;
+        }
         if (enemyCard.background != null)
         {
             Sprite bg = Load("Art/bg_" + enemyCard.art);
@@ -123,10 +132,12 @@ public class SceneView : MonoBehaviour
     /// <summary>상점에서는 카드 자리에 목록을 놓으므로 두 카드를 숨깁니다. 다시 보일 때 적 카드는 ShowEnemy가 맞춥니다.</summary>
     public void SetCardsVisible(bool show)
     {
+        cardsVisible = show;
         if (playerCard.root != null) playerCard.root.gameObject.SetActive(show);
         if (!show && enemyCard.root != null) enemyCard.root.gameObject.SetActive(false);
     }
 
+    private bool cardsVisible = true;
     private Coroutine bgRoutine;
 
     /// <summary>내 카드 배경: mapId가 있으면 Art/map_{mapId}, 없거나 파일이 없으면 Art/bg_player. fade면 0.4초.</summary>
@@ -202,7 +213,13 @@ public class SceneView : MonoBehaviour
     {
         if (card.poseRoutine != null) { StopCoroutine(card.poseRoutine); card.poseRoutine = null; }
         card.pose = pose;
-        if (card.character != null) card.character.sprite = PoseSprite(card.art, pose);
+        if (card.character == null) return;
+        // ko 그림이 없으면(아레나 상대 player) hit 그림을 어둡게
+        bool dim = pose == "ko" && !HasPose(card.art, "ko");
+        card.character.sprite = dim ? PoseSprite(card.art, "hit") : PoseSprite(card.art, pose);
+        if (dim) card.character.color = KoDim;
+        else if (card.dimmed) card.character.color = Color.white;
+        card.dimmed = dim;
     }
 
     private bool armored;
@@ -304,8 +321,7 @@ public class SceneView : MonoBehaviour
 
     private void Ko()
     {
-        SetPose(enemyCard, "ko");
-        if (enemyCard.koLabel != null) enemyCard.koLabel.SetActive(true);
+        SetPose(enemyCard, "ko"); // 글자 없이 쓰러진 포즈(+어둡게)만
     }
 
     private void Restart(ref Coroutine slot, IEnumerator routine)

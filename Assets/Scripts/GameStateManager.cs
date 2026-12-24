@@ -51,7 +51,11 @@ public class GameStateManager : MonoBehaviour
     [Header("상점 목록 (scene \"shop\", 카드 자리)")]
     [SerializeField] private GameObject shopRoot;
     [SerializeField] private Transform shopContainer;      // Vertical Layout Group
-    [SerializeField] private GameObject shopRowTemplate;   // 꺼 둔 줄. 자식: Icon(Image), Name, Effect(TMP), Buy(Button + TMP)
+    [SerializeField] private GameObject shopRowTemplate;   // 꺼 둔 줄. 자식: Name, Effect(TMP), Buy(Button + TMP)
+    [SerializeField] private TMP_Text arenaSeason;         // 아레나 맨 위: 시즌 기간·남은 날
+    [SerializeField] private TMP_Text arenaHeader;         // 아레나에서만: 레이팅·순위·남은 도전
+    [SerializeField] private TMP_Text arenaLastWinner;     // 랭킹 탭 맨 아래: 지난주 1위 (없으면 숨김)
+    [SerializeField] private Button[] arenaTabs = new Button[3]; // 상대, 랭킹, 전적
 
     [Header("AI 전투 리포트 (제목판 오른쪽 badge)")]
     [SerializeField] private Button reportButton;
@@ -88,6 +92,7 @@ public class GameStateManager : MonoBehaviour
     private Phase phase = Phase.Idle;
     private bool battleShown;  // 전투가 끝난 화면을 다음 행동 전까지 남겨 둠
     private string lastLogId;
+    private int arenaTab; // 0 상대, 1 랭킹, 2 전적
 
     private void Start()
     {
@@ -109,7 +114,12 @@ public class GameStateManager : MonoBehaviour
         if (questRoot != null) questRoot.SetActive(false);
         if (actionButtonTemplate != null) actionButtonTemplate.gameObject.SetActive(false);
         if (shopRowTemplate != null) shopRowTemplate.SetActive(false);
-        if (shopRoot != null) shopRoot.SetActive(false);
+        SetScreen(false, false, null);
+        for (int i = 0; i < arenaTabs.Length; i++)
+        {
+            int index = i;
+            if (arenaTabs[i] != null) arenaTabs[i].onClick.AddListener(() => SelectArenaTab(index));
+        }
         Sync(); // React가 토큰을 붙여 login을 보내 줍니다.
     }
 
@@ -204,6 +214,7 @@ public class GameStateManager : MonoBehaviour
         if (r.HasEvents)
         {
             SetPhase(Phase.Playing);
+            if (r.HasEnemy) SetScreen(false, false, null); // battle·pvp_battle: 재생 전에 목록을 숨기고 카드를 켬
             simulation.Play(r, () => ApplyState(r));
         }
         else
@@ -215,6 +226,7 @@ public class GameStateManager : MonoBehaviour
     /// <summary>재생이 끝난 뒤 서버가 보낸 최종 상태로 화면을 맞춥니다.</summary>
     private void ApplyState(GameResponse r)
     {
+        if (r.scene == "arena" && current?.scene != "arena") arenaTab = 0; // 들어올 때는 "상대" 탭
         current = r;
         PlayerState s = r.nextState;
 
@@ -250,20 +262,38 @@ public class GameStateManager : MonoBehaviour
         }
 
         BuildActions(r.nextActions);
-        BuildShop(r.scene == "shop" ? r.shop : null);
+        BuildList(r);
         SetPhase(Phase.Idle);
+    }
+
+    /// <summary>
+    /// 카드·상점 패널·아레나 머리글/탭의 표시를 정하는 유일한 곳. list면 패널만(arena면 머리글·탭 포함), 아니면 카드만.
+    /// 부르는 곳: Start, ShowSceneView(장면 반영), 전투 재생 직전. 전투 뒤 결과 카드는 다음 행동 전까지 그대로 둠.
+    /// </summary>
+    private void SetScreen(bool list, bool arena, EncounterInfo enemy)
+    {
+        if (shopRoot != null) shopRoot.SetActive(list);
+        if (arenaHeader != null) arenaHeader.gameObject.SetActive(list && arena);
+        if (arenaSeason != null) arenaSeason.gameObject.SetActive(list && arena);
+        if (arenaLastWinner != null) arenaLastWinner.gameObject.SetActive(false); // 아레나 랭킹 탭에서만 BuildArena가 켬
+        foreach (Button tab in arenaTabs)
+        {
+            if (tab == null) continue;
+            tab.gameObject.SetActive(list && arena);
+            tab.interactable = true; // 탭은 서버 요청이 없으므로 잠그지 않음
+        }
+        sceneView.SetCardsVisible(!list);
+        sceneView.ShowEnemy(list ? null : enemy);
     }
 
     /// <summary>scene에 맞는 제목판·카드. 적이 없으면 내 카드만 가운데.</summary>
     private void ShowSceneView(GameResponse r)
     {
         bool encounter = r.scene == "encounter" && r.HasEncounter;
-        bool shop = r.scene == "shop";
-        sceneView.ShowEnemy(encounter ? r.encounter : null);
-        sceneView.SetCardsVisible(!shop); // 상점이면 카드 대신 목록
-        if (shopRoot != null) shopRoot.SetActive(shop);
+        bool list = r.scene == "shop" || r.scene == "arena";
+        SetScreen(list, r.scene == "arena", encounter ? r.encounter : null);
         sceneView.SetPlayerPose("idle");
-        sceneView.SetTitle(r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : encounter ? "몬스터 발견" : "모험");
+        sceneView.SetTitle(r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : encounter ? "몬스터 발견" : "모험");
         // 모험·몬스터 발견은 지역 배경, 그 밖(마을·상점)은 bg_player. 전투 중에는 이 함수가 불리지 않아 지역 배경 유지
         bool field = r.scene == "adventure" || r.scene == "encounter";
         sceneView.SetPlayerBackground(field ? r.nextState.mapId : null, false);
@@ -330,50 +360,188 @@ public class GameStateManager : MonoBehaviour
         actionEnabled.Add(enabled);
     }
 
-    /* ---------- 상점 목록 ---------- */
+    /* ---------- 목록 패널 (상점·아레나 공용, 카드 자리) ---------- */
 
-    private void BuildShop(List<ShopItem> items)
+    private const float ListPadX = 16f, ListButtonW = 210f;
+    private static readonly Vector2 ShopRowsPos = new Vector2(44f, -44f), ShopRowsSize = new Vector2(912f, 588f);   // 84 x 7
+    // 아레나: 시즌(y28) · 머리글(y66) · 탭(y114) 아래 60 x 7, 그 아래 지난주 1위(y604)
+    private static readonly Vector2 ArenaRowsPos = new Vector2(44f, -178f), ArenaRowsSize = new Vector2(912f, 420f);
+    private static readonly string[] ArenaTabNames = { "상대", "랭킹", "전적" };
+
+    private void ClearList()
     {
         foreach (GameObject row in shopRows) Destroy(row);
         shopRows.Clear();
         shopButtons.Clear();
         shopEnabled.Clear();
-        if (items == null || shopContainer == null || shopRowTemplate == null) return;
+    }
 
-        foreach (ShopItem item in items)
+    /// <summary>상점/아레나에 맞게 줄 영역 위치만 바꿉니다. 표시 여부는 SetScreen.</summary>
+    private void SetListMode(bool arena)
+    {
+        if (shopContainer is RectTransform rows)
         {
-            GameObject row = Instantiate(shopRowTemplate, shopContainer);
-            row.SetActive(true);
-            row.name = "Item_" + item.id;
-
-            var name = row.transform.Find("Name")?.GetComponent<TMP_Text>();
-            if (name != null)
-            {
-                name.text = item.name;
-                name.color = item.equipped ? GoldColor : TextColor; // 장착 중이면 금색
-            }
-            // 살 수 없어도 가격은 effect 옆에 표시
-            SetText(row.transform.Find("Effect")?.GetComponent<TMP_Text>(), item.effect + " · " + item.price + "G");
-
-            var buy = row.transform.Find("Buy")?.GetComponent<Button>();
-            if (buy != null)
-            {
-                Sprite bg = Resources.Load<Sprite>(item.enabled ? "UI/btn_gold" : "UI/btn_gray");
-                if (bg != null && buy.image != null) buy.image.sprite = bg;
-                TMP_Text label = buy.GetComponentInChildren<TMP_Text>(true);
-                if (label != null)
-                {
-                    label.text = item.enabled ? item.price + "G" : item.reason;
-                    label.color = item.enabled ? TextColor : DimTextColor;
-                }
-                string id = item.id;
-                buy.onClick.AddListener(() => Buy(id));
-                shopButtons.Add(buy);
-                shopEnabled.Add(item.enabled);
-            }
-            shopRows.Add(row);
+            rows.anchoredPosition = arena ? ArenaRowsPos : ShopRowsPos;
+            rows.sizeDelta = arena ? ArenaRowsSize : ShopRowsSize;
         }
     }
+
+    /// <summary>
+    /// 줄 하나: 이름(위) + 설명(아래, 없으면 이름만 세로 가운데) + 오른쪽 버튼(없으면 숨기고 글자 칸을 넓힘).
+    /// buttonLabel이 null이면 버튼 없음.
+    /// </summary>
+    private void AddListRow(float height, string name, Color nameColor, string effect, string buttonLabel, string buttonSprite, bool enabled, Action onClick, float buttonW = ListButtonW)
+    {
+        GameObject row = Instantiate(shopRowTemplate, shopContainer);
+        row.SetActive(true);
+        var rt = (RectTransform)row.transform;
+        rt.sizeDelta = new Vector2(rt.sizeDelta.x, height);
+
+        bool twoLines = !string.IsNullOrEmpty(effect);
+        bool hasButton = buttonLabel != null;
+        float right = hasButton ? buttonW + ListPadX * 2 : ListPadX;
+
+        var nameText = row.transform.Find("Name")?.GetComponent<TMP_Text>();
+        if (nameText != null)
+        {
+            Place(nameText.rectTransform, new Vector2(0f, twoLines ? 0.5f : 0f), Vector2.one, new Vector2(ListPadX, twoLines ? 0f : 4f), new Vector2(-right, -4f));
+            nameText.text = name;
+            nameText.color = nameColor;
+        }
+        var effectText = row.transform.Find("Effect")?.GetComponent<TMP_Text>();
+        if (effectText != null)
+        {
+            effectText.gameObject.SetActive(twoLines);
+            Place(effectText.rectTransform, Vector2.zero, new Vector2(1f, 0.5f), new Vector2(ListPadX, 4f), new Vector2(-right, 0f));
+            effectText.text = effect ?? "";
+        }
+        var button = row.transform.Find("Buy")?.GetComponent<Button>();
+        if (button != null)
+        {
+            button.gameObject.SetActive(hasButton);
+            if (hasButton)
+            {
+                Place((RectTransform)button.transform, new Vector2(1f, 0f), Vector2.one, new Vector2(-buttonW, 8f), new Vector2(0f, -8f));
+                Sprite bg = Resources.Load<Sprite>("UI/" + (enabled ? buttonSprite : "btn_gray"));
+                if (bg != null && button.image != null) button.image.sprite = bg;
+                TMP_Text label = button.GetComponentInChildren<TMP_Text>(true);
+                if (label != null)
+                {
+                    label.text = buttonLabel;
+                    label.color = enabled ? TextColor : DimTextColor;
+                }
+                button.onClick.AddListener(() => onClick?.Invoke());
+                shopButtons.Add(button);
+                shopEnabled.Add(enabled);
+            }
+        }
+        shopRows.Add(row);
+    }
+
+    private static void Place(RectTransform rt, Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)
+    {
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.offsetMin = offsetMin;
+        rt.offsetMax = offsetMax;
+    }
+
+    private void BuildList(GameResponse r)
+    {
+        ClearList();
+        if (shopContainer == null || shopRowTemplate == null) return;
+        if (r.scene == "shop")
+        {
+            SetListMode(false);
+            foreach (ShopItem item in r.shop)
+            {
+                string id = item.id;
+                // 살 수 없어도 가격은 effect 옆에 표시. 장착 중이면 금색
+                AddListRow(84f, item.name, item.equipped ? GoldColor : TextColor, item.effect + " · " + item.price + "G",
+                    item.enabled ? item.price + "G" : item.reason, "btn_gold", item.enabled, () => Buy(id));
+            }
+        }
+        else if (r.scene == "arena")
+        {
+            SetListMode(true);
+            BuildArena(r.arena);
+        }
+    }
+
+    /* ---------- 아레나 ---------- */
+
+    private void BuildArena(ArenaInfo a)
+    {
+        string rank = a.myRank > 0 ? " · " + a.myRank + "위" : "";
+        SetText(arenaHeader, "레이팅 " + a.rating + rank + " · 남은 도전 " + a.left + "/" + a.limit);
+        SeasonInfo season = a.season;
+        SetText(arenaSeason, string.IsNullOrEmpty(season.label) ? ""
+            : "시즌 " + season.label + " · " + (season.daysLeft <= 1 ? "오늘 마감" : season.daysLeft + "일 남음"));
+        bool showWinner = arenaTab == 1 && !string.IsNullOrEmpty(season.lastWinner);
+        if (arenaLastWinner != null)
+        {
+            arenaLastWinner.gameObject.SetActive(showWinner);
+            arenaLastWinner.text = "지난주 1위: " + season.lastWinner;
+        }
+        for (int i = 0; i < arenaTabs.Length; i++)
+        {
+            TMP_Text label = arenaTabs[i] != null ? arenaTabs[i].GetComponentInChildren<TMP_Text>(true) : null;
+            if (label == null) continue;
+            label.text = ArenaTabNames[i];
+            label.color = i == arenaTab ? GoldColor : DimTextColor;
+        }
+
+        const float rowH = 60f;
+        const float opponentRowH = 96f, opponentButtonW = 336f; // 상대는 최대 4줄: 1.6배
+        if (arenaTab == 0)
+        {
+            foreach (ArenaOpponent o in a.opponents)
+            {
+                string name = o.name;
+                string info = "Lv." + o.level + " · 레이팅 " + o.rating + (o.isBot ? " · 봇" : "");
+                AddListRow(opponentRowH, o.name, TextColor, info, o.enabled ? "도전" : o.reason, "btn_red", o.enabled, () => Challenge(name), opponentButtonW);
+            }
+        }
+        else if (arenaTab == 1)
+        {
+            foreach (ArenaRank k in a.ranking)
+                AddListRow(rowH, k.rank + "위 " + k.name + " <size=80%>Lv." + k.level + "</size>  " + k.rating, k.isMe ? GoldColor : TextColor, null, null, null, false, null);
+        }
+        else if (a.history.Count == 0)
+        {
+            AddListRow(rowH, "아직 전적이 없습니다.", DimTextColor, null, null, null, false, null);
+        }
+        else
+        {
+            foreach (ArenaHistory h in a.history)
+            {
+                bool win = h.result == "WIN";
+                string result = win ? "<color=#7FE0A0>승</color>" : "<color=#FF8A78>패</color>";
+                string delta = (h.ratingDelta >= 0 ? "+" : "") + h.ratingDelta;
+                AddListRow(rowH, (h.role == "defense" ? "방어" : "공격") + " · " + h.opponent + " · " + result + " · " + delta, TextColor, null, null, null, false, null);
+            }
+        }
+        SetPhase(phase); // 새로 만든 도전 버튼에도 잠금 상태 반영
+    }
+
+    /// <summary>탭 전환은 서버 요청 없이 이미 받은 arena로 다시 그립니다.</summary>
+    private void SelectArenaTab(int index)
+    {
+        if (current == null || current.scene != "arena") return;
+        arenaTab = index;
+        ClearList();
+        BuildArena(current.arena);
+    }
+
+    private void Challenge(string opponent)
+    {
+        if (phase != Phase.Idle) return;
+        Send("{\"action\":\"pvp_battle\",\"opponent\":" + JsonString(opponent) + "}");
+    }
+
+    private static string JsonString(string value) =>
+        "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion=red / flee=gold / town=gray</summary>
     private static string ButtonSprite(string id)
@@ -382,7 +550,7 @@ public class GameStateManager : MonoBehaviour
         {
             case "adventure": case "explore": return "btn_green";
             case "sleep": case "rest": return "btn_blue";
-            case "battle": case "potion": return "btn_red";
+            case "battle": case "potion": case "arena": return "btn_red";
             case "flee": case "shop": return "btn_gold";
             default: return "btn_gray";
         }

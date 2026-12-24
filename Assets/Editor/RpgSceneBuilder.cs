@@ -345,9 +345,6 @@ public static class RpgSceneBuilder
 
         if (!isPlayer)
         {
-            TMP_Text ko = Text(Centered(card, "Ko", 420f, 400f, 130f), "처치", 92, WarnColor, TextAlignmentOptions.Center);
-            ko.gameObject.SetActive(false);
-            Set(view, field + ".koLabel", ko.gameObject);
             card.gameObject.SetActive(false); // 적이 없으면 내 카드만 가운데
             return null;
         }
@@ -383,6 +380,27 @@ public static class RpgSceneBuilder
         layout.spacing = 0;
 
         // 줄: 이름(32)·effect(24) 왼쪽부터 | 구입 버튼 210
+        // 아레나에서만 보이는 머리글과 탭 3개(상대/랭킹/전적). 아레나에서는 줄 영역이 y168, 66 x 7로 내려감
+        // 아레나 배치: 시즌 y28 h36 / 머리글 y66 h44 / 탭 y114 h56 / 줄 y178 60x7 / 지난주 1위 y604 h36
+        TMP_Text season = Fit(Text(Rect(shop, "ArenaSeason", 44, 28, rowsW, 36), "시즌 12.21 ~ 12.27 · 4일 남음", 26, TextColor, TextAlignmentOptions.Center));
+        season.gameObject.SetActive(false);
+        Set(gm, "arenaSeason", season);
+        TMP_Text winner = Fit(Text(Rect(shop, "ArenaLastWinner", 44, 604, rowsW, 36), "지난주 1위: -", 28, GoldColor, TextAlignmentOptions.Center));
+        winner.gameObject.SetActive(false);
+        Set(gm, "arenaLastWinner", winner);
+        Set(gm, "arenaHeader", Fit(Text(Rect(shop, "ArenaHeader", 44, 66, rowsW, 44), "레이팅 1000 · 남은 도전 5/5", 32, NameColor, TextAlignmentOptions.Center)));
+        SerializedProperty tabs = gm.FindProperty("arenaTabs");
+        tabs.arraySize = 3;
+        string[] tabNames = { "상대", "랭킹", "전적" };
+        const float tabGap = 12f, tabW = (rowsW - tabGap * 2) / 3f;
+        for (int i = 0; i < 3; i++)
+        {
+            Button tab = BadgeButton(Rect(shop, "ArenaTab" + i, 44 + i * (tabW + tabGap), 114, tabW, 56), tabNames[i], 30, out _);
+            tab.gameObject.SetActive(false);
+            Set(gm, "arenaTabs.Array.data[" + i + "]", tab);
+        }
+        ((RectTransform)shop.Find("ArenaHeader")).gameObject.SetActive(false);
+
         var row = Rect(rows, "ItemTemplate", 0, 0, rowsW, rowH);
         Fit(Text(Rect(row, "Name", 16, 4, rowsW - 210 - 32, 44), "물약", 32, TextColor, TextAlignmentOptions.Left));
         Fit(Text(Rect(row, "Effect", 16, 48, rowsW - 210 - 32, 32), "HP +50 회복 · 30G", 24, TextColor, TextAlignmentOptions.Left));
