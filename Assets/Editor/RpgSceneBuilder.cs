@@ -1,0 +1,593 @@
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using TMPro;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
+using UnityEngine.TextCore.LowLevel;
+using UnityEngine.UI;
+
+/// <summary>
+/// Tools/Build RPG Scene: 이미지 import 설정 → Dynamic TMP 폰트 → 씬·UI·참조 연결 → Assets/Scenes/RPG.unity 저장·빌드 목록 등록.
+/// 씬은 매번 새로 만들어 같은 경로에 덮어쓰므로, 다시 눌러도 오브젝트·폰트·빌드 목록이 중복되지 않습니다.
+/// 배치 숫자는 Docs/UI_GUIDE.md 2번 (1080x1920, y는 위에서부터).
+/// </summary>
+public static class RpgSceneBuilder
+{
+    private const string ScenePath = "Assets/Scenes/RPG.unity";
+    private const string FontFolder = "Assets/Fonts";
+    private const string ResourcesRoot = "Assets/Resources/";
+    private const float LogLineHeight = 38f;  // 로그 한 줄 높이 (글자 28)
+    private const int LogVisibleLines = 6;     // Viewport = 6줄 = 228, 로그창 280에서 위아래 여백 26
+    private const float ButtonPadX = 20f, ButtonPadY = 14f; // GameStateManager와 같은 값
+
+    private static readonly Color Background = Hex("#0B1420");
+    private static readonly Color TextColor = Hex("#F0E6D0");
+    private static readonly Color NameColor = Hex("#F0CF8E");
+    private static readonly Color GoldColor = Hex("#FFD76A");
+    private static readonly Color QuestColor = Hex("#3A2A14");
+    private static readonly Color HpColor = Hex("#D8402C");
+    private static readonly Color StaminaColor = Hex("#2F8FE0");
+    private static readonly Color ExpColor = Hex("#2FB59A");
+    private static readonly Color WarnColor = Hex("#FFB83D");
+
+    // UI_GUIDE 1번 표의 border (L, B, R, T). 나머지는 0.
+    private static readonly Dictionary<string, Vector4> Borders = new Dictionary<string, Vector4>
+    {
+        { "UI/panel", new Vector4(56, 56, 56, 56) },
+        { "UI/quest", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_green", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_gold", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_blue", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_red", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_gray", new Vector4(40, 40, 40, 40) },
+        { "UI/badge", new Vector4(20, 20, 20, 20) },
+        { "UI/bar_frame", new Vector4(30, 0, 30, 0) },
+    };
+
+    private static TMP_FontAsset font;
+    private static int uiLayer;
+
+    [MenuItem("Tools/Build RPG Scene")]
+    public static void Build()
+    {
+        if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+
+        ImportSprites();
+        font = CreateOrLoadFont();
+        if (font == null) return;
+
+        uiLayer = LayerMask.NameToLayer("UI");
+        Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        BuildScene();
+
+        Directory.CreateDirectory(Path.GetDirectoryName(ScenePath));
+        if (!EditorSceneManager.SaveScene(scene, ScenePath))
+        {
+            Debug.LogError("[RpgSceneBuilder] 씬을 저장하지 못했습니다: " + ScenePath);
+            return;
+        }
+        RegisterScene();
+        AssetDatabase.SaveAssets();
+        Debug.Log("[RpgSceneBuilder] 완료: " + ScenePath + " (빌드 목록 첫 번째)");
+    }
+
+    /* ---------- 1. 이미지 import ---------- */
+
+    private static void ImportSprites()
+    {
+        string[] guids = AssetDatabase.FindAssets("t:Texture2D", new[] { ResourcesRoot + "UI", ResourcesRoot + "Art" });
+        int changedCount = 0;
+        foreach (string guid in guids)
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!(AssetImporter.GetAtPath(path) is TextureImporter importer)) continue;
+
+            string key = Path.ChangeExtension(path.Substring(ResourcesRoot.Length), null).Replace('\\', '/');
+            Vector4 border = Borders.TryGetValue(key, out Vector4 b) ? b : Vector4.zero;
+            bool changed = false;
+
+            // Full Rect 메시는 TextureImporterSettings로만 바꿀 수 있어 먼저 처리
+            var settings = new TextureImporterSettings();
+            importer.ReadTextureSettings(settings);
+            if (settings.spriteMeshType != SpriteMeshType.FullRect)
+            {
+                settings.spriteMeshType = SpriteMeshType.FullRect;
+                importer.SetTextureSettings(settings);
+                changed = true;
+            }
+            if (importer.textureType != TextureImporterType.Sprite) { importer.textureType = TextureImporterType.Sprite; changed = true; }
+            if (importer.spriteImportMode != SpriteImportMode.Single) { importer.spriteImportMode = SpriteImportMode.Single; changed = true; }
+            if (!Mathf.Approximately(importer.spritePixelsPerUnit, 100f)) { importer.spritePixelsPerUnit = 100f; changed = true; }
+            if (importer.mipmapEnabled) { importer.mipmapEnabled = false; changed = true; }
+            if (importer.filterMode != FilterMode.Bilinear) { importer.filterMode = FilterMode.Bilinear; changed = true; }
+            if (!importer.alphaIsTransparency) { importer.alphaIsTransparency = true; changed = true; }
+            if (importer.spriteBorder != border) { importer.spriteBorder = border; changed = true; }
+
+            if (changed)
+            {
+                importer.SaveAndReimport();
+                changedCount++;
+            }
+        }
+        Debug.Log("[RpgSceneBuilder] 이미지 " + guids.Length + "개 확인, " + changedCount + "개 설정 변경");
+    }
+
+    /* ---------- 2. Dynamic TMP 폰트 ---------- */
+
+    private static TMP_FontAsset CreateOrLoadFont()
+    {
+        string ttf = AssetDatabase.FindAssets("t:Font", new[] { FontFolder })
+            .Select(AssetDatabase.GUIDToAssetPath)
+            .FirstOrDefault(p => p.EndsWith(".ttf", System.StringComparison.OrdinalIgnoreCase));
+        if (ttf == null)
+        {
+            EditorUtility.DisplayDialog("Build RPG Scene", FontFolder + "에 .ttf 파일이 없습니다.", "확인");
+            return null;
+        }
+
+        string assetPath = Path.ChangeExtension(ttf, null) + " SDF.asset";
+        var existing = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(assetPath);
+        if (existing != null) return existing;
+
+        var source = AssetDatabase.LoadAssetAtPath<Font>(ttf);
+        TMP_FontAsset asset = TMP_FontAsset.CreateFontAsset(source, 90, 9, GlyphRenderMode.SDFAA, 1024, 1024, AtlasPopulationMode.Dynamic, true);
+        if (asset == null)
+        {
+            Debug.LogError("[RpgSceneBuilder] TMP 폰트를 만들지 못했습니다: " + ttf);
+            return null;
+        }
+        asset.name = Path.GetFileNameWithoutExtension(assetPath);
+        AssetDatabase.CreateAsset(asset, assetPath);
+        foreach (Texture2D texture in asset.atlasTextures)
+        {
+            if (texture == null || AssetDatabase.Contains(texture)) continue;
+            texture.name = asset.name + " Atlas";
+            AssetDatabase.AddObjectToAsset(texture, asset);
+        }
+        asset.material.name = asset.name + " Material";
+        AssetDatabase.AddObjectToAsset(asset.material, asset);
+        EditorUtility.SetDirty(asset);
+        AssetDatabase.SaveAssets();
+        Debug.Log("[RpgSceneBuilder] Dynamic TMP 폰트 생성: " + assetPath);
+        return asset;
+    }
+
+    /* ---------- 3. 씬 ---------- */
+
+    private static void BuildScene()
+    {
+        var cameraGo = new GameObject("Main Camera") { tag = "MainCamera" };
+        cameraGo.transform.position = new Vector3(0f, 0f, -10f);
+        var cam = cameraGo.AddComponent<Camera>();
+        cam.orthographic = true;
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = Background;
+
+        // 이 프로젝트는 Input System 전용이라 InputSystemUIInputModule을 씁니다.
+        var eventSystem = new GameObject("EventSystem", typeof(EventSystem));
+        var inputModule = System.Type.GetType("UnityEngine.InputSystem.UI.InputSystemUIInputModule, Unity.InputSystem");
+        if (inputModule != null) eventSystem.AddComponent(inputModule);
+        else eventSystem.AddComponent<StandaloneInputModule>();
+
+        new GameObject("WebBridge").AddComponent<WebBridge>();
+
+        // Canvas: Scale With Screen Size 1080x1920, Match 0.5, Reference PPU 100
+        var canvasGo = new GameObject("Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+        canvasGo.layer = uiLayer;
+        canvasGo.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+        var scaler = canvasGo.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1080f, 1920f);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+        scaler.matchWidthOrHeight = 0.5f;
+        scaler.referencePixelsPerUnit = 100f;
+
+        Image bg = Stretch(canvasGo.transform, "Background", 0, 0, 0, 0).gameObject.AddComponent<Image>();
+        bg.color = Background;
+
+        // 1080x1920 기준 영역. 화면 비율이 달라도 가운데에 놓입니다.
+        var root = NewRect(canvasGo.transform, "Root");
+        root.anchorMin = root.anchorMax = root.pivot = new Vector2(0.5f, 0.5f);
+        root.sizeDelta = new Vector2(1080f, 1920f);
+
+        var game = new GameObject("Game");
+        var sceneView = game.AddComponent<SceneView>();
+        var simulation = game.AddComponent<SimulationPlayer>();
+        var manager = game.AddComponent<GameStateManager>();
+        var viewSo = new SerializedObject(sceneView);
+        var simSo = new SerializedObject(simulation);
+        var gmSo = new SerializedObject(manager);
+        Set(simSo, "sceneView", sceneView);
+        Set(gmSo, "sceneView", sceneView);
+        Set(gmSo, "simulation", simulation);
+
+        BuildStatus(root, gmSo);
+        BuildQuest(root, gmSo);
+        BuildTitle(root, viewSo, simSo, gmSo);
+        BuildCard(root, viewSo, "playerCard", 40f, true);
+        BuildCard(root, viewSo, "enemyCard", 570f, false);
+        BuildLog(root, simSo);
+        BuildActions(root, gmSo);
+        BuildStatPopup(root, gmSo);
+
+        viewSo.ApplyModifiedPropertiesWithoutUndo();
+        simSo.ApplyModifiedPropertiesWithoutUndo();
+        gmSo.ApplyModifiedPropertiesWithoutUndo();
+    }
+
+    // 상태창 y40 h425
+    private static void BuildStatus(RectTransform root, SerializedObject gm)
+    {
+        var panel = Rect(root, "StatusPanel", 40, 40, 1000, 425);
+        Sliced(panel, "UI/panel");
+
+        Set(gm, "nameLevelText", Fit(Text(Rect(panel, "NameLevel", 56, 34, 400, 68), "나그네 Lv.1", 46, NameColor, TextAlignmentOptions.Left)));
+
+        // 시계 + 날짜·장소 (오른쪽 정렬)
+        var date = Rect(panel, "Date", 470, 40, 474, 60);
+        var row = date.gameObject.AddComponent<HorizontalLayoutGroup>();
+        row.childAlignment = TextAnchor.MiddleRight;
+        row.spacing = 10;
+        row.childControlWidth = row.childControlHeight = true;
+        row.childForceExpandWidth = row.childForceExpandHeight = false;
+        var clock = Simple(NewRect(date, "Icon"), "UI/icon_clock");
+        var clockSize = clock.gameObject.AddComponent<LayoutElement>();
+        clockSize.minWidth = clockSize.preferredWidth = clockSize.preferredHeight = 46;
+        TMP_Text dateText = Fit(Text(NewRect(date, "Text"), "1일차 · 산마을", 34, TextColor, TextAlignmentOptions.Right));
+        dateText.gameObject.AddComponent<LayoutElement>().minWidth = 0; // 칸보다 길면 줄어든 폭 안에서 Auto Size
+        Set(gm, "dateText", dateText);
+
+        Simple(Rect(panel, "CoinIcon", 56, 116, 48, 48), "UI/icon_coin");
+        Set(gm, "goldText", Fit(Text(Rect(panel, "Gold", 114, 108, 400, 64), "0G", 38, GoldColor, TextAlignmentOptions.Left)));
+
+        var potion = Rect(panel, "Potion", 754, 106, 190, 64);
+        Sliced(potion, "UI/badge");
+        Simple(Rect(potion, "Icon", 18, 10, 44, 44), "UI/icon_potion");
+        Set(gm, "potionText", Fit(Text(Rect(potion, "Text", 68, 0, 116, 64), "물약 0", 30, TextColor, TextAlignmentOptions.Left)));
+
+        BarRow(panel, gm, "HP", 184, 774, HpColor, "hpFill", "hpText");
+        BarRow(panel, gm, "기력", 248, 774, StaminaColor, "staminaFill", "staminaText");
+        BarRow(panel, gm, "경험", 312, 564, ExpColor, "expFill", "expText");
+
+        var stat = Rect(panel, "StatPoints", 754, 304, 190, 64);
+        Button statButton = BadgeButton(stat, "능력치 +0", 28, out TMP_Text statText);
+        statText.rectTransform.offsetMin = new Vector2(62, 0);
+        statText.color = GoldColor;
+        Simple(Rect(stat, "Icon", 18, 12, 40, 40), "UI/icon_up");
+        Set(gm, "statPointsButton", statButton);
+        Set(gm, "statPointsText", statText);
+    }
+
+    private static void BarRow(RectTransform panel, SerializedObject gm, string label, float y, float width, Color color, string fillField, string textField)
+    {
+        Fit(Text(Rect(panel, label + "Label", 56, y, 110, 48), label, 34, TextColor, TextAlignmentOptions.Left));
+        Image fill = Bar(panel, label + "Bar", 170, y, width, color, out TMP_Text value);
+        Set(gm, fillField, fill);
+        Set(gm, textField, value);
+    }
+
+    // 퀘스트 y488 h100
+    private static void BuildQuest(RectTransform root, SerializedObject gm)
+    {
+        var quest = Rect(root, "Quest", 40, 488, 1000, 100);
+        Sliced(quest, "UI/quest");
+        Simple(Rect(quest, "Icon", 36, 26, 48, 48), "UI/icon_scroll");
+        TMP_Text text = Text(Rect(quest, "Text", 100, 0, 860, 100), "퀘스트", 36, QuestColor, TextAlignmentOptions.Left);
+        Fit(text);
+        Set(gm, "questRoot", quest.gameObject);
+        Set(gm, "questText", text);
+    }
+
+    // 제목판 y620 + 오른쪽 badge 버튼(스킵 / AI 전투 리포트)
+    private static void BuildTitle(RectTransform root, SerializedObject view, SerializedObject sim, SerializedObject gm)
+    {
+        var title = Rect(root, "Title", 280, 620, 520, 104);
+        Simple(title, "UI/title");
+        Set(view, "titleText", Fit(Text(Stretch(title, "Text", 40, 0, 40, 0), "마을", 40, NameColor, TextAlignmentOptions.Center)));
+
+        Set(sim, "skipButton", BadgeButton(Rect(root, "SkipButton", 820, 640, 220, 64), "스킵", 30, out _));
+        Set(gm, "reportButton", BadgeButton(Rect(root, "ReportButton", 820, 640, 220, 64), "AI 전투 리포트", 26, out _));
+    }
+
+    // 카드 y732 h676 폭 470: 배경 → 테두리 → 캐릭터 → 이름+Lv, HP 바
+    private static void BuildCard(RectTransform root, SerializedObject view, string field, float x, bool isPlayer)
+    {
+        const float cardH = 676f;
+        var card = Rect(root, isPlayer ? "PlayerCard" : "EnemyCard", x, 732, 470, cardH);
+        Set(view, field + ".root", card);
+
+        // 배경: 테두리에서 36 안쪽, 비율 유지하고 넘치면 자름
+        var area = Rect(card, "BackgroundArea", 36, 36, 398, 604);
+        area.gameObject.AddComponent<RectMask2D>();
+        var bgRt = NewRect(area, "Background");
+        bgRt.anchorMin = bgRt.anchorMax = bgRt.pivot = new Vector2(0.5f, 0.5f);
+        bgRt.sizeDelta = new Vector2(398, 604);
+        Image bg = Simple(bgRt, isPlayer ? "Art/bg_player" : "Art/bg_wolf");
+        var fitter = bgRt.gameObject.AddComponent<AspectRatioFitter>();
+        fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+        fitter.aspectRatio = 600f / 840f;
+        Set(view, field + ".background", bg);
+
+        Simple(Rect(card, "Frame", 0, 0, 470, cardH), isPlayer ? "UI/card_player" : "UI/card_enemy");
+
+        // 캐릭터 640x480: 가로 가운데, 상자 아래가 카드 바닥에서 192 위. 자르지 않음
+        var charRt = NewRect(card, "Character");
+        charRt.anchorMin = charRt.anchorMax = charRt.pivot = new Vector2(0.5f, 0f);
+        charRt.anchoredPosition = new Vector2(0f, 192f);
+        charRt.sizeDelta = new Vector2(640f, 480f);
+        Set(view, field + ".character", Simple(charRt, isPlayer ? "Art/player_idle" : "Art/wolf_idle"));
+
+        float nameY = isPlayer ? cardH - 182 : cardH - 150;
+        Set(view, field + ".nameText", Fit(Text(Rect(card, "Name", 20, nameY, 430, 52), isPlayer ? "나그네 Lv.1" : "검은늑대 Lv.1", 38, NameColor, TextAlignmentOptions.Center)));
+        if (isPlayer)
+            Set(view, field + ".statsText", Fit(Text(Rect(card, "Stats", 20, cardH - 128, 430, 38), "공격 0 · 방어 0", 28, TextColor, TextAlignmentOptions.Center)));
+
+        Image fill = Bar(card, "HpBar", 40, cardH - 86, 390, HpColor, out TMP_Text hpText);
+        Set(view, field + ".hpFill", fill);
+        Set(view, field + ".hpText", hpText);
+
+        // 타격 효과와 숫자 (캐릭터 상자 가운데)
+        var fxRt = Centered(card, "Fx", 432f, 300f, 300f);
+        Image fx = Simple(fxRt, "UI/fx_hit");
+        fx.SetNativeSize();
+        fxRt.gameObject.SetActive(false);
+        Set(view, field + ".fx", fx);
+
+        TMP_Text damage = Text(Centered(card, "Damage", 440f, 420f, 150f), "-0", 72, Color.white, TextAlignmentOptions.Center);
+        damage.gameObject.SetActive(false);
+        Set(view, field + ".damageText", damage);
+
+        if (!isPlayer)
+        {
+            TMP_Text ko = Text(Centered(card, "Ko", 420f, 400f, 130f), "처치", 92, WarnColor, TextAlignmentOptions.Center);
+            ko.gameObject.SetActive(false);
+            Set(view, field + ".koLabel", ko.gameObject);
+            card.gameObject.SetActive(false); // 적이 없으면 내 카드만 가운데
+        }
+    }
+
+    // 로그 y1434 h280: 스크롤
+    private static void BuildLog(RectTransform root, SerializedObject sim)
+    {
+        var log = Rect(root, "Log", 40, 1434, 1000, 280);
+        Sliced(log, "UI/panel");
+        var scroll = log.gameObject.AddComponent<ScrollRect>();
+
+        float viewportH = LogLineHeight * LogVisibleLines;
+        var viewport = Rect(log, "Viewport", 44, (280f - viewportH) / 2f, 912, viewportH);
+        viewport.gameObject.AddComponent<RectMask2D>();
+        var hitArea = viewport.gameObject.AddComponent<Image>();
+        hitArea.color = Color.clear; // 드래그를 받기 위한 투명 영역
+
+        var content = NewRect(viewport, "Content");
+        content.anchorMin = new Vector2(0f, 1f);
+        content.anchorMax = new Vector2(1f, 1f);
+        content.pivot = new Vector2(0.5f, 1f);
+        content.sizeDelta = Vector2.zero;
+        // 높이는 SimulationPlayer가 (줄 수 x 줄 높이)로 맞춤: 맨 아래로 스크롤해도 윗줄이 반만 보이지 않음
+        TMP_Text text = Text(content, "", 28, TextColor, TextAlignmentOptions.TopLeft);
+        text.textWrappingMode = TextWrappingModes.Normal;
+        text.lineSpacing = 0;
+        sim.FindProperty("lineHeight").floatValue = LogLineHeight;
+
+        scroll.viewport = viewport;
+        scroll.content = content;
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 30;
+
+        Set(sim, "logText", text);
+        Set(sim, "logScroll", scroll);
+    }
+
+    // 버튼 y1752 h134: nextActions 개수만큼 같은 폭
+    private static void BuildActions(RectTransform root, SerializedObject gm)
+    {
+        var bar = Rect(root, "Actions", 40, 1752, 1000, 134);
+        var layout = bar.gameObject.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 20;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = layout.childForceExpandHeight = true;
+
+        var template = NewRect(bar, "ActionTemplate");
+        Button button = ImageButton(template, "UI/btn_green");
+        // 글자 영역: 안쪽 좌우 20, 위아래 14 (높이 106 = label 62 + 간격 4 + hint 40)
+        Fit(Text(Stretch(template, "Label", ButtonPadX, ButtonPadY + 44, ButtonPadX, ButtonPadY), "탐색", 40, TextColor, TextAlignmentOptions.Center), 26f);
+        Fit(Text(Stretch(template, "Hint", ButtonPadX, ButtonPadY, ButtonPadX, ButtonPadY + 66), "기력 -10", 24, TextColor, TextAlignmentOptions.Center), 18f);
+        template.gameObject.SetActive(false);
+
+        Set(gm, "actionContainer", bar);
+        Set(gm, "actionButtonTemplate", button);
+    }
+
+    // 능력치 팝업 (panel)
+    private static void BuildStatPopup(RectTransform root, SerializedObject gm)
+    {
+        var popup = Stretch(root, "StatPopup", 0, 0, 0, 0);
+        var dim = popup.gameObject.AddComponent<Image>();
+        dim.color = new Color(0f, 0f, 0f, 0.65f); // 뒤 버튼 클릭 막기
+
+        var panel = Rect(popup, "Panel", 110, 560, 860, 800);
+        Sliced(panel, "UI/panel");
+        Text(Rect(panel, "Title", 0, 48, 860, 64), "능력치", 46, NameColor, TextAlignmentOptions.Center);
+        Set(gm, "statLeftText", Text(Rect(panel, "Left", 0, 114, 860, 44), "남은 포인트 0", 32, GoldColor, TextAlignmentOptions.Center));
+
+        SerializedProperty rows = gm.FindProperty("statRows");
+        rows.arraySize = 3;
+        string[] names = { "Atk", "Def", "MaxHp" };
+        for (int i = 0; i < 3; i++)
+        {
+            float y = 184 + i * 146;
+            string prefix = "statRows.Array.data[" + i + "].";
+            Set(gm, prefix + "label", Text(Rect(panel, names[i] + "Label", 70, y, 440, 124), "공격력", 34, TextColor, TextAlignmentOptions.Left));
+            Set(gm, prefix + "minus", BadgeButton(Rect(panel, names[i] + "Minus", 520, y + 22, 90, 80), "-", 44, out _));
+            Set(gm, prefix + "count", Text(Rect(panel, names[i] + "Count", 616, y + 22, 88, 80), "0", 40, TextColor, TextAlignmentOptions.Center));
+            Set(gm, prefix + "plus", BadgeButton(Rect(panel, names[i] + "Plus", 710, y + 22, 90, 80), "+", 44, out _));
+        }
+
+        var confirm = Rect(panel, "Confirm", 70, 640, 350, 112);
+        Set(gm, "statConfirmButton", ImageButton(confirm, "UI/btn_gold"));
+        Text(Stretch(confirm, "Label", 10, 10, 10, 10), "이대로 올리기", 38, TextColor, TextAlignmentOptions.Center);
+
+        var cancel = Rect(panel, "Cancel", 440, 640, 350, 112);
+        Set(gm, "statCancelButton", ImageButton(cancel, "UI/btn_gray"));
+        Text(Stretch(cancel, "Label", 10, 10, 10, 10), "돌아가기", 38, TextColor, TextAlignmentOptions.Center);
+
+        Set(gm, "statPopup", popup.gameObject);
+        popup.gameObject.SetActive(false);
+    }
+
+    /* ---------- 4. 빌드 목록 ---------- */
+
+    private static void RegisterScene()
+    {
+        List<EditorBuildSettingsScene> scenes = EditorBuildSettings.scenes.Where(s => s.path != ScenePath).ToList();
+        scenes.Insert(0, new EditorBuildSettingsScene(ScenePath, true)); // 첫 장면으로 실행
+        EditorBuildSettings.scenes = scenes.ToArray();
+    }
+
+    /* ---------- UI 도우미 ---------- */
+
+    private static RectTransform NewRect(Transform parent, string name)
+    {
+        var go = new GameObject(name, typeof(RectTransform)) { layer = uiLayer };
+        var rt = (RectTransform)go.transform;
+        rt.SetParent(parent, false);
+        return rt;
+    }
+
+    /// <summary>부모의 위 왼쪽 기준 x, y(아래로 +), 폭, 높이.</summary>
+    private static RectTransform Rect(Transform parent, string name, float x, float y, float w, float h)
+    {
+        var rt = NewRect(parent, name);
+        rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = new Vector2(x, -y);
+        rt.sizeDelta = new Vector2(w, h);
+        return rt;
+    }
+
+    /// <summary>부모를 채우고 안쪽 여백(왼, 아래, 오른, 위)을 둠.</summary>
+    private static RectTransform Stretch(Transform parent, string name, float left, float bottom, float right, float top)
+    {
+        var rt = NewRect(parent, name);
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = new Vector2(left, bottom);
+        rt.offsetMax = new Vector2(-right, -top);
+        return rt;
+    }
+
+    /// <summary>카드 바닥에서 centerY 위, 가로 가운데.</summary>
+    private static RectTransform Centered(Transform parent, string name, float centerY, float w, float h)
+    {
+        var rt = NewRect(parent, name);
+        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = new Vector2(0f, centerY);
+        rt.sizeDelta = new Vector2(w, h);
+        return rt;
+    }
+
+    private static Sprite LoadSprite(string path)
+    {
+        var sprite = AssetDatabase.LoadAssetAtPath<Sprite>(ResourcesRoot + path + ".png");
+        if (sprite == null) Debug.LogWarning("[RpgSceneBuilder] 스프라이트 없음: " + path);
+        return sprite;
+    }
+
+    private static Image Simple(RectTransform rt, string sprite)
+    {
+        var image = rt.gameObject.AddComponent<Image>();
+        image.sprite = LoadSprite(sprite);
+        image.type = Image.Type.Simple;
+        image.raycastTarget = false;
+        return image;
+    }
+
+    private static Image Sliced(RectTransform rt, string sprite)
+    {
+        var image = rt.gameObject.AddComponent<Image>();
+        image.sprite = LoadSprite(sprite);
+        image.type = Image.Type.Sliced;
+        image.raycastTarget = false;
+        return image;
+    }
+
+    private static Button ImageButton(RectTransform rt, string sprite)
+    {
+        Image image = Sliced(rt, sprite);
+        image.raycastTarget = true;
+        var button = rt.gameObject.AddComponent<Button>();
+        button.targetGraphic = image;
+        return button;
+    }
+
+    private static Button BadgeButton(RectTransform rt, string label, float size, out TMP_Text text)
+    {
+        Button button = ImageButton(rt, "UI/badge");
+        text = Fit(Text(Stretch(rt, "Label", 8, 0, 8, 0), label, size, TextColor, TextAlignmentOptions.Center));
+        return button;
+    }
+
+    /// <summary>bar_frame(높이 48) 위에 bar_fill(안쪽 여백 좌우 24, 위아래 10, Filled Horizontal), 숫자는 가운데.</summary>
+    private static Image Bar(Transform parent, string name, float x, float y, float width, Color color, out TMP_Text value)
+    {
+        var frame = Rect(parent, name, x, y, width, 48);
+        Sliced(frame, "UI/bar_frame");
+        var fillRt = Stretch(frame, "Fill", 24, 10, 24, 10);
+        Image fill = Simple(fillRt, "UI/bar_fill");
+        fill.type = Image.Type.Filled;
+        fill.fillMethod = Image.FillMethod.Horizontal;
+        fill.fillOrigin = (int)Image.OriginHorizontal.Left;
+        fill.fillAmount = 1f;
+        fill.color = color;
+        value = Fit(Text(Stretch(frame, "Value", 24, 0, 24, 0), "0 / 0", 28, TextColor, TextAlignmentOptions.Center));
+        return fill;
+    }
+
+    private static TextMeshProUGUI Text(RectTransform rt, string text, float size, Color color, TextAlignmentOptions align)
+    {
+        var tmp = rt.gameObject.AddComponent<TextMeshProUGUI>();
+        tmp.font = font;
+        tmp.text = text;
+        tmp.fontSize = size;
+        tmp.color = color;
+        tmp.alignment = align;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.raycastTarget = false;
+        return tmp;
+    }
+
+    /// <summary>한 줄, 칸을 넘으면 Auto Size(지금 크기 → min)로 줄이고 그래도 넘치면 말줄임.</summary>
+    private static TMP_Text Fit(TMP_Text text, float min = 18f)
+    {
+        text.textWrappingMode = TextWrappingModes.NoWrap;
+        text.fontSizeMax = text.fontSize;
+        text.fontSizeMin = min;
+        text.enableAutoSizing = true;
+        text.overflowMode = TextOverflowModes.Ellipsis;
+        return text;
+    }
+
+    private static void Set(SerializedObject so, string path, Object value)
+    {
+        SerializedProperty property = so.FindProperty(path);
+        if (property == null)
+        {
+            Debug.LogError("[RpgSceneBuilder] " + so.targetObject.GetType().Name + "에 필드가 없습니다: " + path);
+            return;
+        }
+        property.objectReferenceValue = value;
+    }
+
+    private static Color Hex(string hex)
+    {
+        ColorUtility.TryParseHtmlString(hex, out Color c);
+        return c;
+    }
+}

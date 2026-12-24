@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+
+// 서버(Apps Script) 응답 모양. 필드 이름은 Game.gs / Players.gs 와 똑같이 맞춥니다.
+// JsonUtility는 null 객체를 빈 객체로 채우므로, "없음"은 IsEmpty/Has* 로 판단합니다.
+
+[Serializable]
+public class GameResponse
+{
+    public bool ok;
+    public string action;
+    public ServerError error;
+
+    public string scene;               // town, adventure, encounter
+    public EncounterInfo encounter;    // 마주친 몬스터 (없으면 name이 빈 값)
+    public QuestInfo currentQuest;
+    public PlayerState nextState;
+    public List<ActionInfo> nextActions = new List<ActionInfo>();
+
+    // 행동 결과 (login 응답에는 없음)
+    public Summary summary;
+    public BattlePlayer player;
+    public EncounterInfo enemy;        // battle 응답의 전투 상대
+    public List<BattleEvent> events = new List<BattleEvent>();
+    public LevelUp levelUp;
+    public List<CompletedQuest> completedQuests = new List<CompletedQuest>();
+    public string logId;               // battle 응답: AI 전투 리포트 요청에 씀
+    public string text;                // ai_report 응답: {action:"ai_report", text}
+
+    /// <summary>
+    /// 실제 서버 JSON은 키가 빠지거나 null이라 FromJson 뒤 string·객체·리스트가 null일 수 있습니다.
+    /// FromJson 직후 불러 빈 값으로 채웁니다. 이미 있는 값은 바꾸지 않습니다.
+    /// </summary>
+    public GameResponse FillDefaults()
+    {
+        action ??= ""; scene ??= ""; logId ??= ""; text ??= "";
+        error ??= new ServerError(); error.code ??= ""; error.message ??= "";
+        encounter = Fill(encounter);
+        enemy = Fill(enemy);
+        currentQuest ??= new QuestInfo(); currentQuest.id ??= ""; currentQuest.title ??= "";
+        nextState ??= new PlayerState();
+        nextState.nickname ??= ""; nextState.location ??= ""; nextState.mapId ??= ""; nextState.weapon ??= ""; nextState.armor ??= "";
+        nextActions ??= new List<ActionInfo>();
+        nextActions.RemoveAll(a => a == null);
+        foreach (ActionInfo a in nextActions) { a.id ??= ""; a.label ??= ""; a.hint ??= ""; a.reason ??= ""; }
+        summary ??= new Summary(); summary.result ??= "";
+        player ??= new BattlePlayer(); player.name ??= "";
+        events ??= new List<BattleEvent>();
+        events.RemoveAll(e => e == null);
+        foreach (BattleEvent e in events) { e.type ??= ""; e.actor ??= ""; e.target ??= ""; e.text ??= ""; }
+        levelUp ??= new LevelUp();
+        completedQuests ??= new List<CompletedQuest>();
+        completedQuests.RemoveAll(q => q == null);
+        foreach (CompletedQuest q in completedQuests) { q.id ??= ""; q.title ??= ""; }
+        return this;
+    }
+
+    private static EncounterInfo Fill(EncounterInfo e)
+    {
+        e ??= new EncounterInfo();
+        e.name ??= ""; e.art ??= "";
+        return e;
+    }
+
+    public bool HasEvents => events != null && events.Count > 0;
+    public bool HasState => nextState != null && !string.IsNullOrEmpty(scene);
+    public bool HasEnemy => enemy != null && !enemy.IsEmpty;
+    public bool HasEncounter => encounter != null && !encounter.IsEmpty;
+    public bool HasQuest => currentQuest != null && !string.IsNullOrEmpty(currentQuest.title);
+}
+
+[Serializable] public class ServerError { public string code; public string message; }
+
+[Serializable]
+public class EncounterInfo
+{
+    public string name;
+    public int level;
+    public int maxHp;
+    public int startHp;
+    public string art;   // 서버 값: wolf, imp. Resources/Art/{art}_{포즈} 로 불러옴
+    public bool elite;
+
+    public bool IsEmpty => string.IsNullOrEmpty(name);
+}
+
+[Serializable]
+public class QuestInfo { public string id; public string title; public int progress; public int goal; public int rewardGold; }
+
+[Serializable]
+public class PlayerState
+{
+    public string nickname;
+    public int day;
+    public string location;
+    public string mapId;
+    public int level, exp, expToNext, atk, def, statPoints;
+    public int potions, meals, materials;
+    public string weapon, armor;
+    public int hp, maxHp, stamina, maxStamina;
+    public int gold, rating, arenaLeft;
+}
+
+[Serializable]
+public class ActionInfo
+{
+    public string id;      // adventure, sleep, explore, rest, potion, town, battle, flee
+    public string label;
+    public string hint;
+    public string reason;  // enabled가 false일 때 이유
+    public int costStamina;
+    public bool enabled;
+}
+
+[Serializable]
+public class Summary
+{
+    public string result;  // WIN, LOSE, MONSTER, GOLD, POTION, FLED, FLEE_FAILED
+    public int goldDelta, expDelta, potionDelta, hpDelta;
+}
+
+[Serializable] public class BattlePlayer { public string name; public int level; public int startHp; public int maxHp; }
+
+[Serializable]
+public class BattleEvent
+{
+    public int step;
+    public string type;    // TEXT, WARN, HEAL, ATTACK, SKILL
+    public string actor;   // player, enemy (공격 이벤트만)
+    public string target;  // player, enemy (공격 이벤트만)
+    public int value;
+    public int targetHp;
+    public string text;
+
+    public bool IsHit => !string.IsNullOrEmpty(target);
+}
+
+[Serializable]
+public class LevelUp
+{
+    public int level, maxHp, atk, statPoints;
+    public bool IsEmpty => level <= 0;
+}
+
+[Serializable] public class CompletedQuest { public string id; public string title; public int rewardGold; }

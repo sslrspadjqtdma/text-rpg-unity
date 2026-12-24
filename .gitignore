@@ -1,0 +1,12 @@
+/Library/
+/Temp/
+/Logs/
+/Obj/
+/obj/
+/UserSettings/
+/WebBuild/
+/Data/
+/.vs/
+*.csproj
+*.sln
+*.slnx
