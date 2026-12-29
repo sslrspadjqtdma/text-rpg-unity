@@ -154,8 +154,11 @@ public class WebBridge : MonoBehaviour
         private readonly int[] opponentLevels = { 7, 5, 4, 2 };
         private readonly int[] opponentRatings = { 1180, 1090, 1030, 960 };
         private readonly List<ArenaHistory> history = new List<ArenaHistory>();
-        private static readonly string[] MapIds = { "grassland", "moss_forest", "rocky_ridge", "ancient_gate" };
-        private static readonly string[] MapNames = { "초원 길목", "이끼 숲", "바람 바위산", "고대 석문" };
+        private static readonly string[] MapIds = { "grassland", "moss_forest", "rocky_ridge", "ancient_gate", "frost_lake", "ember_canyon", "sky_ruins" };
+        private static readonly string[] MapNames = { "초원 길목", "이끼 숲", "바람 바위산", "고대 석문", "서리 호수", "불꽃 협곡", "하늘 성터" };
+        // 지역 고르기 목록에 보이는 값 (필요 레벨, 몬스터 레벨, 승리 골드, 강적 %)
+        private static readonly int[] MapNeedLevels = { 1, 1, 1, 1, 11, 15, 20 }, MapMonsterLevels = { 7, 9, 10, 12, 13, 15, 17 };
+        private static readonly int[] MapGolds = { 30, 35, 45, 60, 80, 110, 150 }, MapElites = { 15, 15, 22, 30, 28, 28, 30 };
 
         // 상점 (Players.gs ITEMS와 같은 이름·값·가격). 물약 값은 임시
         private static readonly string[] WeaponNames = { "낡은 검", "청동검", "강철검", "참마검" };
@@ -191,7 +194,7 @@ public class WebBridge : MonoBehaviour
                     statPoints -= used; atk += s.atk * 2; def += s.def * 2; maxHp += s.maxHp * 10; hp += s.maxHp * 10;
                     Text(r, "능력치를 올렸습니다.");
                     break;
-                case "adventure": scene = "adventure"; Text(r, "초원 길목에 들어섰습니다."); break;
+                case "adventure": scene = "map"; Text(r, "어디로 떠날까요? 멀수록 몬스터가 강하고 보상이 큽니다."); break;
                 case "town": scene = "town"; Text(r, "산마을로 돌아왔습니다."); break;
                 case "shop": scene = "shop"; Text(r, "상점에 들어섰습니다."); break;
                 case "arena": scene = "arena"; Text(r, "아레나 관중석이 술렁입니다."); break;
@@ -234,6 +237,13 @@ public class WebBridge : MonoBehaviour
                     Text(r, encounter.name + "에게서 무사히 도망쳤습니다.");
                     r.summary = new Summary { result = "FLED" };
                     encounter = null;
+                    break;
+                case string go when go.StartsWith("go_", StringComparison.Ordinal):
+                    int target = Array.IndexOf(MapIds, go.Substring(3));
+                    if (scene != "map" || target < 0) return Fail("BAD_MAP", "갈 수 없는 지역입니다.");
+                    if (level < MapNeedLevels[target]) return Fail("LOCKED_MAP", "Lv." + MapNeedLevels[target] + "부터");
+                    scene = "adventure"; mapIndex = target;
+                    Text(r, MapNames[target] + "에 들어섰습니다.");
                     break;
                 default: return Fail("BAD_ACTION", "Mock이 모르는 요청입니다: " + action);
             }
@@ -281,6 +291,9 @@ public class WebBridge : MonoBehaviour
             var shop = new List<string>();
             foreach (ShopItem item in r.shop) shop.Add(JsonUtility.ToJson(item));
             parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 상점이 아니면 []
+            var maps = new List<string>();
+            foreach (MapChoice m in r.maps) maps.Add(JsonUtility.ToJson(m));
+            parts.Add("\"maps\":[" + string.Join(",", maps) + "]"); // 지역 고르기가 아니면 []
             parts.Add("\"event\":" + (r.@event != null ? JsonUtility.ToJson(r.@event) : "null")); // 사건이 없으면 null
             parts.Add("\"arena\":" + (r.arena != null ? JsonUtility.ToJson(r.arena) : "null")); // 아레나가 아니면 null
             return "{" + string.Join(",", parts) + "}";
@@ -488,7 +501,7 @@ public class WebBridge : MonoBehaviour
             r.currentQuest = new QuestInfo { id = "q_002", title = "일반 전투 1승", progress = Mathf.Min(questProgress, 1), goal = 1, rewardGold = 30 };
             r.nextState = new PlayerState
             {
-                nickname = "에디터", day = day, location = scene == "town" || scene == "arena" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
+                nickname = "에디터", day = day, location = scene == "town" || scene == "arena" || scene == "map" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
                 level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier], def = def + ArmorValues[armorTier],
                 statPoints = statPoints, potions = potions,
                 weapon = WeaponNames[weaponTier], armor = ArmorNames[armorTier], armored = armorTier > 0,
@@ -497,7 +510,7 @@ public class WebBridge : MonoBehaviour
             };
             string[] ids = scene == "town" ? new[] { "adventure", "shop", "arena", "sleep" }
                 : scene == "arena" ? new[] { "town" }
-                : scene == "shop" ? new[] { "town" }
+                : scene == "shop" || scene == "map" ? new[] { "town" }
                 : scene == "adventure" ? new[] { "explore", "rest", "potion", "town" }
                 : new[] { "battle", "flee", "potion" };
             var labels = new Dictionary<string, string>
@@ -518,12 +531,17 @@ public class WebBridge : MonoBehaviour
                 r.nextActions.Add(new ActionInfo { id = "choice_3", label = "절만 한다", hint = "아무 일 없음", enabled = true });
                 return;
             }
+            r.maps = scene == "map" ? MapChoices() : new List<MapChoice>();
+            foreach (MapChoice m in r.maps)
+                r.nextActions.Add(new ActionInfo { id = "go_" + m.id, label = m.name, hint = m.effect, enabled = m.enabled, reason = m.reason });
+            if (scene == "map") labels["town"] = "취소";
             foreach (var id in ids)
             {
                 bool enabled = !(id == "potion" && (potions < 1 || hp >= maxHp)) && !(id == "rest" && restUsed)
                                && !((id == "explore" || id == "battle") && stamina < 10);
                 string hint = id == "potion" ? "HP +50 · " + potions + "개" : "";
                 string reason = "지금은 사용할 수 없음";
+                if (id == "town" && scene == "map") hint = "돌아가기";
                 if (id == "shop") hint = "장비·물약";
                 if (id == "arena") hint = "남은 " + arenaLeft + "회";
                 r.nextActions.Add(new ActionInfo
@@ -532,6 +550,22 @@ public class WebBridge : MonoBehaviour
                     enabled = enabled, reason = enabled ? "" : reason,
                 });
             }
+        }
+
+        /// <summary>서버 maps 배열과 같은 모양: {id,name,effect,enabled,reason}</summary>
+        private List<MapChoice> MapChoices()
+        {
+            var maps = new List<MapChoice>();
+            for (int i = 0; i < MapIds.Length; i++)
+            {
+                bool open = level >= MapNeedLevels[i];
+                maps.Add(new MapChoice
+                {
+                    id = MapIds[i], name = MapNames[i], enabled = open, reason = open ? "" : "Lv." + MapNeedLevels[i] + "부터",
+                    effect = "몬스터 Lv." + MapMonsterLevels[i] + " · 승리 " + MapGolds[i] + "G · 강적 " + MapElites[i] + "%",
+                });
+            }
+            return maps;
         }
 
         /// <summary>구입. 실패하면 이유 문구, 성공하면 null.</summary>

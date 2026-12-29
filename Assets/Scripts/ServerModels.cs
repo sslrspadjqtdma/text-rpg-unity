@@ -27,6 +27,7 @@ public class GameResponse
     public string logId;               // battle 응답: AI 전투 리포트 요청에 씀
     public string text;                // ai_report 응답: {action:"ai_report", text}
     public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
+    public List<MapChoice> maps = new List<MapChoice>(); // scene "map"일 때만 항목이 옴 (다른 장면은 [])
     public NewMapInfo newMap;          // summary.result "NEW_MAP"일 때만 옴
     public ArenaInfo arena;            // scene "arena"일 때만 옴 (다른 장면은 null)
     public StoryEvent @event;          // 선택지 사건. 없으면 null (JSON 키는 "event")
@@ -71,6 +72,9 @@ public class GameResponse
         newMap ??= new NewMapInfo(); newMap.id ??= ""; newMap.name ??= "";
         @event ??= new StoryEvent();
         @event.id ??= ""; @event.title ??= ""; @event.story ??= ""; @event.ask ??= "";
+        maps ??= new List<MapChoice>();
+        maps.RemoveAll(m => m == null);
+        foreach (MapChoice m in maps) { m.id ??= ""; m.name ??= ""; m.effect ??= ""; m.reason ??= ""; }
         shop ??= new List<ShopItem>();
         shop.RemoveAll(i => i == null);
         foreach (ShopItem i in shop) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
@@ -88,6 +92,7 @@ public class GameResponse
     public bool HasState => nextState != null && !string.IsNullOrEmpty(scene);
     public bool HasEnemy => enemy != null && !enemy.IsEmpty;
     public bool HasEncounter => encounter != null && !encounter.IsEmpty;
+    public bool HasMaps => scene == "map" && maps != null && maps.Count > 0;
     public bool HasStoryEvent => @event != null && !string.IsNullOrEmpty(@event.title);
     public bool HasQuest => currentQuest != null && !string.IsNullOrEmpty(currentQuest.title);
 }
@@ -105,6 +110,9 @@ public class ShopItem
     public bool enabled;
     public string reason;  // enabled가 false일 때 이유
 }
+
+/// <summary>고를 수 있는 모험 지역. 고르기: {"action":"go_{id}"}. effect 예: "몬스터 Lv.12 · 승리 60G · 강적 30%"</summary>
+[Serializable] public class MapChoice { public string id, name, effect; public bool enabled; public string reason; }
 
 /// <summary>사건 창 내용. 선택지는 nextActions의 choice_1~3. ask는 수수께끼에만 있음</summary>
 [Serializable] public class StoryEvent { public string id, title, story, ask; }

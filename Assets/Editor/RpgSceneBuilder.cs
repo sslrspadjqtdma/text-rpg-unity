@@ -451,7 +451,47 @@ public static class RpgSceneBuilder
         Set(gm, "shopRoot", shop.gameObject);
         Set(gm, "shopContainer", rows);
         Set(gm, "shopRowTemplate", row.gameObject);
+        BuildMapList(shop, gm);
         shop.gameObject.SetActive(false);
+    }
+
+    // 지역 고르기 (Docs/MAP_GUIDE.md): 목록 패널 안의 스크롤 912x588, 한 줄 160. 상점·아레나의 Rows와 따로 둠
+    private static void BuildMapList(RectTransform shop, SerializedObject gm)
+    {
+        const float w = 912f, h = 588f, rowH = 160f;
+        var list = Rect(shop, "MapList", 44, 44, w, h);
+        ScrollRect scroll = ScrollArea(list, 0, 0, w, h);
+
+        var bar = Rect(list, "Scrollbar", 900, 0, 8, h);
+        bar.gameObject.AddComponent<Image>().color = Hex("#283446");
+        var handle = Stretch(bar, "Handle", 0, 0, 0, 0);
+        var handleImage = handle.gameObject.AddComponent<Image>();
+        handleImage.color = Hex("#D6AA5C");
+        var scrollbar = bar.gameObject.AddComponent<Scrollbar>();
+        scrollbar.transition = Selectable.Transition.None;
+        scrollbar.targetGraphic = handleImage;
+        scrollbar.handleRect = handle;
+        scrollbar.direction = Scrollbar.Direction.BottomToTop;
+        scroll.verticalScrollbar = scrollbar;
+        scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+
+        // 그림과 글자는 raycast를 받지 않고 버튼은 끌기를 처리하지 않으므로, 어디서 끌어도 ScrollRect가 받음
+        var row = Rect(scroll.content, "MapTemplate", 0, 0, w, rowH);
+        var border = Rect(row, "ArtBorder", 2, 8, 218, 144).gameObject.AddComponent<Image>(); // 그림 둘레 2px
+        border.color = Hex("#B0803E");
+        border.raycastTarget = false;
+        Simple(Rect(row, "Art", 4, 10, 214, 140), "Art/stage_grassland");
+        Fit(Text(Rect(row, "Name", 242, 10, 442, 56), "초원 길목", 44, TextColor, TextAlignmentOptions.Left));
+        Fit(Text(Rect(row, "Info", 242, 64, 442, 42), "몬스터 Lv.1 · 강적 15%", 30, TextColor, TextAlignmentOptions.Left));
+        Fit(Text(Rect(row, "Reward", 242, 105, 442, 42), "승리 30G", 30, GoldColor, TextAlignmentOptions.Left));
+        var go = Rect(row, "Go", 696, (rowH - 116f) / 2f, 190, 116);
+        ImageButton(go, "UI/btn_green");
+        Fit(Text(Stretch(go, "Label", 12, 8, 12, 8), "출발", 40, TextColor, TextAlignmentOptions.Center));
+        row.gameObject.SetActive(false);
+
+        Set(gm, "mapScroll", scroll);
+        Set(gm, "mapRowTemplate", row.gameObject);
+        list.gameObject.SetActive(false);
     }
 
     // 로그 y1434 h280: 스크롤
@@ -459,31 +499,14 @@ public static class RpgSceneBuilder
     {
         var log = Rect(root, "Log", 40, 1434, 1000, 280);
         Sliced(log, "UI/panel");
-        var scroll = log.gameObject.AddComponent<ScrollRect>();
-
         float viewportH = LogLineHeight * LogVisibleLines;
-        var viewport = Rect(log, "Viewport", 44, (280f - viewportH) / 2f, 912, viewportH);
-        viewport.gameObject.AddComponent<RectMask2D>();
-        var hitArea = viewport.gameObject.AddComponent<Image>();
-        hitArea.color = Color.clear; // 드래그를 받기 위한 투명 영역
-
-        var content = NewRect(viewport, "Content");
-        content.anchorMin = new Vector2(0f, 1f);
-        content.anchorMax = new Vector2(1f, 1f);
-        content.pivot = new Vector2(0.5f, 1f);
-        content.sizeDelta = Vector2.zero;
+        ScrollRect scroll = ScrollArea(log, 44, (280f - viewportH) / 2f, 912, viewportH);
+        RectTransform content = scroll.content;
         // 높이는 SimulationPlayer가 (줄 수 x 줄 높이)로 맞춤: 맨 아래로 스크롤해도 윗줄이 반만 보이지 않음
         TMP_Text text = Text(content, "", 28, TextColor, TextAlignmentOptions.TopLeft);
         text.textWrappingMode = TextWrappingModes.Normal;
         text.lineSpacing = 0;
         sim.FindProperty("lineHeight").floatValue = LogLineHeight;
-
-        scroll.viewport = viewport;
-        scroll.content = content;
-        scroll.horizontal = false;
-        scroll.vertical = true;
-        scroll.movementType = ScrollRect.MovementType.Clamped;
-        scroll.scrollSensitivity = 30;
 
         Set(sim, "logText", text);
         Set(sim, "logScroll", scroll);
@@ -665,6 +688,30 @@ public static class RpgSceneBuilder
         rt.anchoredPosition = new Vector2(x, y);
         rt.sizeDelta = new Vector2(w, h);
         return rt;
+    }
+
+    /// <summary>세로 스크롤: owner에 ScrollRect, 그 안에 Viewport(RectMask2D)와 Content. Content 높이는 쓰는 쪽에서 맞춤.</summary>
+    private static ScrollRect ScrollArea(RectTransform owner, float x, float y, float w, float h)
+    {
+        var scroll = owner.gameObject.AddComponent<ScrollRect>();
+        var viewport = Rect(owner, "Viewport", x, y, w, h);
+        viewport.gameObject.AddComponent<RectMask2D>();
+        var hitArea = viewport.gameObject.AddComponent<Image>();
+        hitArea.color = Color.clear; // 드래그를 받기 위한 투명 영역
+
+        var content = NewRect(viewport, "Content");
+        content.anchorMin = new Vector2(0f, 1f);
+        content.anchorMax = new Vector2(1f, 1f);
+        content.pivot = new Vector2(0.5f, 1f);
+        content.sizeDelta = Vector2.zero;
+
+        scroll.viewport = viewport;
+        scroll.content = content;
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 30;
+        return scroll;
     }
 
     private static Sprite LoadSprite(string path)

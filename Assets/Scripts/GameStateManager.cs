@@ -59,6 +59,10 @@ public class GameStateManager : MonoBehaviour
     [SerializeField] private TMP_Text arenaLastWinner;     // 랭킹 탭 맨 아래: 지난주 1위 (없으면 숨김)
     [SerializeField] private Button[] arenaTabs = new Button[3]; // 상대, 랭킹, 전적
 
+    [Header("지역 고르기 (scene \"map\", 목록 패널 안의 스크롤, MAP_GUIDE)")]
+    [SerializeField] private ScrollRect mapScroll;
+    [SerializeField] private GameObject mapRowTemplate;    // 꺼 둔 줄. 자식: Art(Image), Name, Info, Reward(TMP), Go(Button + TMP)
+
     [Header("AI 전투 리포트 (제목판 오른쪽 badge)")]
     [SerializeField] private Button reportButton;
 
@@ -132,6 +136,7 @@ public class GameStateManager : MonoBehaviour
         if (questRoot != null) questRoot.SetActive(false);
         if (actionButtonTemplate != null) actionButtonTemplate.gameObject.SetActive(false);
         if (shopRowTemplate != null) shopRowTemplate.SetActive(false);
+        if (mapRowTemplate != null) mapRowTemplate.SetActive(false);
         SetScreen(false, false, null);
         for (int i = 0; i < arenaTabs.Length; i++)
         {
@@ -246,6 +251,7 @@ public class GameStateManager : MonoBehaviour
     private void ApplyState(GameResponse r)
     {
         if (r.scene == "arena" && current?.scene != "arena") arenaTab = 0; // 들어올 때는 "상대" 탭
+        bool enterMap = r.scene == "map" && current?.scene != "map";
         current = r;
         PlayerState s = r.nextState;
 
@@ -280,10 +286,13 @@ public class GameStateManager : MonoBehaviour
             SetText(questText, "퀘스트: " + q.title + " (" + q.progress + "/" + q.goal + ") · +" + q.rewardGold + "G");
         }
 
-        BuildActions(r.nextActions);
+        // 지역은 목록에서 고르므로 아래 줄에는 go_*를 빼고 취소(town)만
+        bool mapList = r.HasMaps && mapScroll != null;
+        BuildActions(mapList ? r.nextActions.FindAll(a => !a.id.StartsWith("go_", StringComparison.Ordinal)) : r.nextActions);
         bool eventOpen = OpenEvent(r);
         if (actionContainer != null) actionContainer.gameObject.SetActive(!eventOpen);
         BuildList(r);
+        if (enterMap) ScrollToHighestMap(r.maps);
         SetPhase(Phase.Idle);
     }
 
@@ -291,9 +300,10 @@ public class GameStateManager : MonoBehaviour
     /// 카드·상점 패널·아레나 머리글/탭의 표시를 정하는 유일한 곳. list면 패널만(arena면 머리글·탭 포함), 아니면 카드만.
     /// 부르는 곳: Start, ShowSceneView(장면 반영), 전투 재생 직전. 전투 뒤 결과 카드는 다음 행동 전까지 그대로 둠.
     /// </summary>
-    private void SetScreen(bool list, bool arena, EncounterInfo enemy)
+    private void SetScreen(bool list, bool arena, EncounterInfo enemy, bool map = false)
     {
         if (shopRoot != null) shopRoot.SetActive(list);
+        if (mapScroll != null) mapScroll.gameObject.SetActive(list && map);
         if (arenaHeader != null) arenaHeader.gameObject.SetActive(list && arena);
         if (arenaSeason != null) arenaSeason.gameObject.SetActive(list && arena);
         if (arenaLastWinner != null) arenaLastWinner.gameObject.SetActive(false); // 아레나 랭킹 탭에서만 BuildArena가 켬
@@ -311,11 +321,11 @@ public class GameStateManager : MonoBehaviour
     private void ShowSceneView(GameResponse r)
     {
         bool encounter = r.scene == "encounter" && r.HasEncounter;
-        bool list = r.scene == "shop" || r.scene == "arena";
-        SetScreen(list, r.scene == "arena", encounter ? r.encounter : null);
+        bool list = r.scene == "shop" || r.scene == "arena" || r.scene == "map";
+        SetScreen(list, r.scene == "arena", encounter ? r.encounter : null, r.scene == "map");
         sceneView.SetPlayerPose("idle");
         bool choice = r.nextActions.Exists(a => a.id == "choice_1");
-        sceneView.SetTitle(choice ? "선택의 순간" : r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : encounter ? "몬스터 발견" : "모험");
+        sceneView.SetTitle(choice ? "선택의 순간" : r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : r.scene == "map" ? "어디로 떠날까" : encounter ? "몬스터 발견" : "모험");
         // 모험·몬스터 발견은 지역 배경, 그 밖(마을·상점)은 bg_player. 전투 중에는 이 함수가 불리지 않아 지역 배경 유지
         bool field = r.scene == "adventure" || r.scene == "encounter";
         sceneView.SetPlayerBackground(field ? r.nextState.mapId : null, false);
@@ -575,6 +585,79 @@ public class GameStateManager : MonoBehaviour
             SetListMode(true);
             BuildArena(r.arena);
         }
+        else if (r.scene == "map")
+        {
+            BuildMaps(r.maps);
+        }
+    }
+
+    /* ---------- 지역 고르기 ---------- */
+
+    private const float MapRowH = 160f;
+    private static readonly Color LockedArtColor = new Color(0.45f, 0.47f, 0.53f);
+
+    private void BuildMaps(List<MapChoice> maps)
+    {
+        if (mapScroll == null || mapRowTemplate == null) return;
+        RectTransform content = mapScroll.content;
+        content.sizeDelta = new Vector2(content.sizeDelta.x, maps.Count * MapRowH);
+        for (int i = 0; i < maps.Count; i++)
+        {
+            MapChoice m = maps[i];
+            GameObject row = Instantiate(mapRowTemplate, content);
+            row.name = "Map_" + m.id;
+            row.SetActive(true);
+            ((RectTransform)row.transform).anchoredPosition = new Vector2(0f, -i * MapRowH);
+            shopRows.Add(row);
+
+            var art = row.transform.Find("Art")?.GetComponent<Image>();
+            if (art != null)
+            {
+                art.sprite = Resources.Load<Sprite>("Art/stage_" + m.id);
+                art.enabled = art.sprite != null;
+                art.color = m.enabled ? Color.white : LockedArtColor;
+            }
+
+            // "몬스터 Lv.12 · 승리 60G · 강적 30%" → 둘째 줄 "몬스터 Lv.12 · 강적 30%", 셋째 줄 "승리 60G"
+            var parts = new List<string>(m.effect.Split(new[] { " · " }, StringSplitOptions.None));
+            string reward = "";
+            if (parts.Count > 1)
+            {
+                reward = parts[1];
+                parts.RemoveAt(1);
+            }
+            SetRowText(row, "Name", m.name, m.enabled ? TextColor : DimTextColor);
+            SetRowText(row, "Info", string.Join(" · ", parts), m.enabled ? TextColor : DimTextColor);
+            SetRowText(row, "Reward", reward, m.enabled ? GoldColor : DimTextColor);
+
+            var button = row.transform.Find("Go")?.GetComponent<Button>();
+            if (button == null) continue;
+            TMP_Text[] texts = FillButton(button, m.enabled ? "출발" : m.reason, null, m.enabled ? "btn_green" : "btn_gray", m.enabled);
+            if (texts.Length > 0) texts[0].fontSizeMax = m.enabled ? 40f : 32f;
+            string id = "go_" + m.id;
+            button.onClick.AddListener(() => Act(id));
+            shopButtons.Add(button); // 요청 중 잠금은 상점 버튼과 함께
+            shopEnabled.Add(m.enabled);
+        }
+    }
+
+    private static void SetRowText(GameObject row, string child, string value, Color color)
+    {
+        var text = row.transform.Find(child)?.GetComponent<TMP_Text>();
+        if (text == null) return;
+        text.text = value;
+        text.color = color;
+    }
+
+    /// <summary>갈 수 있는 지역 중 가장 높은(마지막) 줄이 다 보일 만큼만 내립니다.</summary>
+    private void ScrollToHighestMap(List<MapChoice> maps)
+    {
+        if (mapScroll == null) return;
+        int last = maps.FindLastIndex(m => m.enabled);
+        float viewH = mapScroll.viewport.rect.height;
+        float max = Mathf.Max(0f, maps.Count * MapRowH - viewH);
+        mapScroll.StopMovement();
+        mapScroll.content.anchoredPosition = new Vector2(0f, Mathf.Clamp((last + 1) * MapRowH - viewH, 0f, max));
     }
 
     /* ---------- 아레나 ---------- */
