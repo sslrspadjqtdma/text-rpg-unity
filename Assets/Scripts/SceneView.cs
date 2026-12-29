@@ -17,8 +17,7 @@ public class SceneView : MonoBehaviour
     {
         public Image shadow;            // 발밑 그림자
         public Image character;         // 아래 가운데 기준
-        public RectTransform rim;       // 적만: 캐릭터 뒤 밝은 테두리 (스프라이트 모양 마스크 4장)
-        public Image[] rimMasks;
+        public Image glow;              // 적만: 그림자 뒤, 몸 가운데의 은은한 빛
         public TMP_Text nameText;
         public GameObject hpBar;
         public Image hpFill;
@@ -109,12 +108,7 @@ public class SceneView : MonoBehaviour
         RectTransform rt = card.character.rectTransform;
         rt.sizeDelta = size;
         rt.anchoredPosition = card.basePos + card.offset + new Vector2(0f, breath);
-        if (card.rim != null)
-        {
-            card.rim.sizeDelta = size;
-            card.rim.anchoredPosition = rt.anchoredPosition;
-            card.rim.localScale = rt.localScale;
-        }
+        if (card.glow != null) card.glow.rectTransform.anchoredPosition = card.basePos + new Vector2(card.offset.x, size.y * 0.35f); // 그림 위쪽이 비어 있어 몸 가운데는 약 35%
         if (card.shadow != null) card.shadow.rectTransform.anchoredPosition = card.basePos + new Vector2(card.offset.x, 12f);
         if (card.fx != null) card.fx.rectTransform.anchoredPosition = new Vector2(x, FxY);
         if (card.damageText != null) card.damageText.rectTransform.anchoredPosition = new Vector2(x, DamageY + card.rise);
@@ -175,7 +169,7 @@ public class SceneView : MonoBehaviour
     private void SetEnemyActive(bool show)
     {
         if (enemyCard.shadow != null) enemyCard.shadow.gameObject.SetActive(show);
-        if (enemyCard.rim != null) enemyCard.rim.gameObject.SetActive(show);
+        if (enemyCard.glow != null) enemyCard.glow.gameObject.SetActive(show);
         if (enemyCard.character != null) enemyCard.character.gameObject.SetActive(show);
         if (enemyCard.nameText != null) enemyCard.nameText.gameObject.SetActive(show);
         if (enemyCard.hpBar != null) enemyCard.hpBar.SetActive(show);
@@ -269,8 +263,6 @@ public class SceneView : MonoBehaviour
         // ko 그림이 없으면(아레나 상대 player) hit 그림을 어둡게
         bool dim = pose == "ko" && !HasPose(card.art, "ko");
         card.character.sprite = dim ? PoseSprite(card.art, "hit") : PoseSprite(card.art, pose);
-        if (card.rimMasks != null)
-            foreach (Image mask in card.rimMasks) mask.sprite = card.character.sprite;
         if (dim) card.character.color = KoDim;
         else if (card.dimmed) card.character.color = Color.white;
         card.dimmed = dim;

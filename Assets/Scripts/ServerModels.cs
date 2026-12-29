@@ -29,6 +29,7 @@ public class GameResponse
     public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
     public NewMapInfo newMap;          // summary.result "NEW_MAP"일 때만 옴
     public ArenaInfo arena;            // scene "arena"일 때만 옴 (다른 장면은 null)
+    public StoryEvent @event;          // 선택지 사건. 없으면 null (JSON 키는 "event")
 
     /// <summary>
     /// 실제 서버 JSON은 키가 빠지거나 null이라 FromJson 뒤 string·객체·리스트가 null일 수 있습니다.
@@ -68,6 +69,8 @@ public class GameResponse
         arena.history.RemoveAll(h => h == null);
         foreach (ArenaHistory h in arena.history) { h.role ??= ""; h.opponent ??= ""; h.result ??= ""; }
         newMap ??= new NewMapInfo(); newMap.id ??= ""; newMap.name ??= "";
+        @event ??= new StoryEvent();
+        @event.id ??= ""; @event.title ??= ""; @event.story ??= ""; @event.ask ??= "";
         shop ??= new List<ShopItem>();
         shop.RemoveAll(i => i == null);
         foreach (ShopItem i in shop) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
@@ -85,6 +88,7 @@ public class GameResponse
     public bool HasState => nextState != null && !string.IsNullOrEmpty(scene);
     public bool HasEnemy => enemy != null && !enemy.IsEmpty;
     public bool HasEncounter => encounter != null && !encounter.IsEmpty;
+    public bool HasStoryEvent => @event != null && !string.IsNullOrEmpty(@event.title);
     public bool HasQuest => currentQuest != null && !string.IsNullOrEmpty(currentQuest.title);
 }
 
@@ -101,6 +105,9 @@ public class ShopItem
     public bool enabled;
     public string reason;  // enabled가 false일 때 이유
 }
+
+/// <summary>사건 창 내용. 선택지는 nextActions의 choice_1~3. ask는 수수께끼에만 있음</summary>
+[Serializable] public class StoryEvent { public string id, title, story, ask; }
 
 /// <summary>새로 발견한 모험 지역. id: grassland, moss_forest, rocky_ridge, ancient_gate</summary>
 [Serializable] public class NewMapInfo { public string id; public string name; }

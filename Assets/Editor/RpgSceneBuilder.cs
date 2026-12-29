@@ -43,6 +43,7 @@ public static class RpgSceneBuilder
         { "UI/btn_gold", new Vector4(40, 40, 40, 40) },
         { "UI/btn_blue", new Vector4(40, 40, 40, 40) },
         { "UI/btn_red", new Vector4(40, 40, 40, 40) },
+        { "UI/btn_orange", new Vector4(40, 40, 40, 40) },
         { "UI/btn_gray", new Vector4(40, 40, 40, 40) },
         { "UI/badge", new Vector4(20, 20, 20, 20) },
         { "UI/bar_frame", new Vector4(30, 0, 30, 0) },
@@ -250,6 +251,7 @@ public static class RpgSceneBuilder
         BuildActions(root, gmSo);
         BuildStatPopup(root, gmSo);
         BuildInfoPopup(root, gmSo);
+        BuildEventPopup(root, gmSo);
 
         AddTextShadow(root.Find("StatusPanel"));
         AddTextShadow(root.Find("Stage"));
@@ -348,8 +350,11 @@ public static class RpgSceneBuilder
         Simple(Rect(area, "Shade", 36, 36, 928, 604), "UI/stage_shade");
 
         Set(view, "playerCard.shadow", Simple(OnStage(area, "PlayerShadow", 500, 162, 240, 60, 0.5f), "UI/shadow"));
+        // 적이 어두운 배경에 묻히지 않게 하는 빛. glow = shadow와 같은 모양의 흰색(shadow는 검은색이라 색을 곱해도 검음)
+        Image glow = Simple(OnStage(area, "EnemyGlow", 740, 300, 420, 300, 0.5f), "UI/glow");
+        glow.color = new Color(1f, 1f, 1f, 0.2f);
+        Set(view, "enemyCard.glow", glow);
         Set(view, "enemyCard.shadow", Simple(OnStage(area, "EnemyShadow", 740, 162, 340, 60, 0.5f), "UI/shadow"));
-        BuildRim(area, view);
         Image enemy = Simple(OnStage(area, "Enemy", 740, 150, 570, 428, 0f), "Art/wolf_idle");
         Image player = Simple(OnStage(area, "Player", 500, 150, 640, 480, 0f), "Art/player_idle");
         Set(view, "enemyCard.character", enemy);
@@ -371,26 +376,6 @@ public static class RpgSceneBuilder
         Simple(Stretch(stage, "Frame", 0, 0, 0, 0), "UI/stage_frame");
         BuildDamage(stage, view, "playerCard", "PlayerDamage", 500);
         BuildDamage(stage, view, "enemyCard", "EnemyDamage", 740);
-    }
-
-    // 적 뒤의 밝은 테두리: 스프라이트 모양 마스크로 흰색 25%를 상하좌우 3px 밀어 그림.
-    // 스프라이트에 흰색을 곱하면 검은 가장자리가 그대로 검어서 마스크를 씀
-    private static void BuildRim(RectTransform area, SerializedObject view)
-    {
-        var rim = OnStage(area, "EnemyRim", 740, 150, 570, 428, 0f);
-        Set(view, "enemyCard.rim", rim);
-        Vector2[] offsets = { new Vector2(-3, 0), new Vector2(3, 0), new Vector2(0, -3), new Vector2(0, 3) };
-        view.FindProperty("enemyCard.rimMasks").arraySize = offsets.Length;
-        for (int i = 0; i < offsets.Length; i++)
-        {
-            var maskRt = Stretch(rim, "Rim" + i, offsets[i].x, offsets[i].y, -offsets[i].x, -offsets[i].y);
-            Image shape = Simple(maskRt, "Art/wolf_idle");
-            maskRt.gameObject.AddComponent<Mask>().showMaskGraphic = false;
-            var white = Stretch(maskRt, "White", 0, 0, 0, 0).gameObject.AddComponent<Image>();
-            white.color = new Color(1f, 1f, 1f, 0.25f);
-            white.raycastTarget = false;
-            Set(view, "enemyCard.rimMasks.Array.data[" + i + "]", shape);
-        }
     }
 
     // 이름 y512, HP 바 y564 w380
@@ -582,6 +567,52 @@ public static class RpgSceneBuilder
         Text(Stretch(close, "Label", 10, 10, 10, 10), "닫기", 38, TextColor, TextAlignmentOptions.Center);
 
         Set(gm, "infoPopup", popup.gameObject);
+        popup.gameObject.SetActive(false);
+    }
+
+    // 사건 창 (Docs/EVENT_GUIDE.md 3번). 종이 x40 y160 w1000 h1600, 안쪽 좌표는 종이 기준
+    private static void BuildEventPopup(RectTransform root, SerializedObject gm)
+    {
+        Color brown = Hex("#6E4A28");
+        var popup = Stretch(root, "EventPopup", 0, 0, 0, 0);
+
+        // 화면 비율이 달라도 Root 바깥까지 덮도록 넉넉히 넓힘. 뒤쪽 클릭 막기
+        var dim = Stretch(popup, "Dim", -2000, -2000, -2000, -2000).gameObject.AddComponent<Image>();
+        dim.color = new Color(0f, 0f, 0f, 0.72f);
+        Set(gm, "eventDim", dim);
+
+        var paper = Rect(popup, "Paper", 40, 160, 1000, 1600);
+        paper.pivot = new Vector2(0.5f, 0.5f); // 가운데를 기준으로 커지게
+        paper.anchoredPosition = new Vector2(40 + 500, -(160 + 800));
+        Simple(paper, "UI/event_paper");
+        Set(gm, "eventPaper", paper.gameObject.AddComponent<CanvasGroup>());
+
+        Set(gm, "eventDay", Fit(Text(Rect(paper, "Day", 70, 60, 220, 48), "1일차", 28, brown, TextAlignmentOptions.Left)));
+        Fit(Text(Rect(paper, "Header", 300, 50, 400, 64), "떠도는 소식", 46, Hex("#4A2A12"), TextAlignmentOptions.Center));
+        Set(gm, "eventPlace", Fit(Text(Rect(paper, "Place", 710, 60, 220, 48), "초원 길목", 28, brown, TextAlignmentOptions.Right)));
+        Set(gm, "eventArt", Simple(Rect(paper, "Art", 64, 175, 872, 568), "Art/stage_grassland"));
+        Set(gm, "eventTitle", Fit(Text(Rect(paper, "Title", 70, 770, 860, 76), "사건", 56, Hex("#40200C"), TextAlignmentOptions.Center)));
+        TMP_Text story = Fit(Text(Rect(paper, "Story", 75, 895, 850, 180), "이야기", 35, Hex("#482F1C"), TextAlignmentOptions.Top), 28f);
+        story.textWrappingMode = TextWrappingModes.Normal;
+        story.lineSpacing = 25;
+        Set(gm, "eventStory", story);
+        Set(gm, "eventAsk", Fit(Text(Rect(paper, "Ask", 75, 1070, 850, 60), "질문", 40, Hex("#962818"), TextAlignmentOptions.Center)));
+
+        string[] sprites = { "UI/btn_red", "UI/btn_green", "UI/btn_orange" };
+        gm.FindProperty("eventButtons").arraySize = sprites.Length;
+        for (int i = 0; i < sprites.Length; i++)
+        {
+            var choice = Rect(paper, "Choice" + (i + 1), 70, 1172 + i * 130, 860, 116);
+            Button button = ImageButton(choice, sprites[i]);
+            ColorBlock colors = button.colors;
+            colors.disabledColor = new Color(0.78f, 0.78f, 0.78f, 1f); // 잠겨도 종이가 비치지 않게
+            button.colors = colors;
+            Fit(Text(Stretch(choice, "Label", 50, 0, 370, 0), "선택", 40, TextColor, TextAlignmentOptions.Left));
+            Fit(Text(Stretch(choice, "Hint", 500, 0, 50, 0), "설명", 29, TextColor, TextAlignmentOptions.Right));
+            Set(gm, "eventButtons.Array.data[" + i + "]", button);
+        }
+
+        Set(gm, "eventPopup", popup.gameObject);
         popup.gameObject.SetActive(false);
     }
 

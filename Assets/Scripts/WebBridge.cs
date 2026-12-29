@@ -166,6 +166,8 @@ public class WebBridge : MonoBehaviour
         private bool restUsed;
         private EncounterInfo encounter;
         private int questProgress;
+        private StoryEvent storyEvent; // 고르기 전까지 남아 있음
+        private const int AltarGold = 30;
 
         public string Handle(string requestJson)
         {
@@ -218,6 +220,14 @@ public class WebBridge : MonoBehaviour
                     r.events.Add(new BattleEvent { step = 1, type = "HEAL", value = heal, targetHp = hp, text = "물약을 마셨습니다. (+" + heal + ")" });
                     break;
                 case "explore": Explore(r); break;
+                case "choice_1": case "choice_2": case "choice_3":
+                    if (storyEvent == null) return Fail("NO_EVENT", "진행 중인 사건이 없습니다.");
+                    if (action == "choice_1" && gold < AltarGold) return Fail("NO_GOLD", "골드 부족");
+                    if (action == "choice_1") { gold -= AltarGold; hp = maxHp; Text(r, "제단이 따뜻하게 빛나며 상처가 아뭅니다. (-" + AltarGold + "G)"); }
+                    else if (action == "choice_2") { hp = Mathf.Max(1, hp - 20); exp += 10; Text(r, "피가 스며들자 낯선 기억이 흘러듭니다. (경험 +10)"); }
+                    else Text(r, "조용히 절하고 길을 떠났습니다.");
+                    storyEvent = null;
+                    break;
                 case "battle": Battle(r); break;
                 case "flee":
                     scene = "adventure";
@@ -271,6 +281,7 @@ public class WebBridge : MonoBehaviour
             var shop = new List<string>();
             foreach (ShopItem item in r.shop) shop.Add(JsonUtility.ToJson(item));
             parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 상점이 아니면 []
+            parts.Add("\"event\":" + (r.@event != null ? JsonUtility.ToJson(r.@event) : "null")); // 사건이 없으면 null
             parts.Add("\"arena\":" + (r.arena != null ? JsonUtility.ToJson(r.arena) : "null")); // 아레나가 아니면 null
             return "{" + string.Join(",", parts) + "}";
         }
@@ -291,7 +302,18 @@ public class WebBridge : MonoBehaviour
         {
             if (stamina < 10) { Text(r, "기력이 부족합니다."); return; }
             stamina -= 10;
-            if (++exploreCount % 3 == 0)
+            exploreCount++;
+            if (exploreCount == 1) // 첫 탐색은 항상 사건: 사건 창 시험용
+            {
+                storyEvent = new StoryEvent
+                {
+                    id = "altar", title = "이끼 낀 제단", ask = "",
+                    story = "오래전에 잊힌 제단이 희미하게 빛납니다. 닳아 버린 글자 사이로 한 문장만 읽을 수 있습니다. \"바치는 자에게 돌려주리라.\"",
+                };
+                Text(r, storyEvent.title + ": " + storyEvent.story);
+                return;
+            }
+            if (exploreCount % 3 == 0)
             {
                 mapIndex = mapIndex % 3 + 1; // grassland 뒤로 moss_forest → rocky_ridge → ancient_gate → moss_forest …
                 exp += 10;
@@ -487,6 +509,15 @@ public class WebBridge : MonoBehaviour
             r.shop = scene == "shop" ? ShopItems() : new List<ShopItem>();
             r.arena = scene == "arena" ? ArenaView() : null;
             r.nextActions = new List<ActionInfo>();
+            r.@event = storyEvent;
+            if (storyEvent != null)
+            {
+                bool rich = gold >= AltarGold;
+                r.nextActions.Add(new ActionInfo { id = "choice_1", label = "골드를 바친다", hint = "골드 -" + AltarGold + " · 회복", enabled = rich, reason = rich ? "" : "골드 부족" });
+                r.nextActions.Add(new ActionInfo { id = "choice_2", label = "피를 바친다", hint = "HP 감소 · 경험", enabled = true });
+                r.nextActions.Add(new ActionInfo { id = "choice_3", label = "절만 한다", hint = "아무 일 없음", enabled = true });
+                return;
+            }
             foreach (var id in ids)
             {
                 bool enabled = !(id == "potion" && (potions < 1 || hp >= maxHp)) && !(id == "rest" && restUsed)

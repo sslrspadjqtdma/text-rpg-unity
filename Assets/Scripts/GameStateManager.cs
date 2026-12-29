@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -74,6 +76,19 @@ public class GameStateManager : MonoBehaviour
     [SerializeField] private Button statConfirmButton;
     [SerializeField] private Button statCancelButton;
 
+    [Header("사건 창 (event가 있을 때, EVENT_GUIDE)")]
+    [SerializeField] private GameObject eventPopup;
+    [SerializeField] private Image eventDim;
+    [SerializeField] private CanvasGroup eventPaper;
+    [SerializeField] private TMP_Text eventDay;
+    [SerializeField] private TMP_Text eventPlace;
+    [SerializeField] private Image eventArt;
+    [SerializeField] private TMP_Text eventTitle;
+    [SerializeField] private TMP_Text eventStory;
+    [SerializeField] private TMP_Text eventAsk;
+    [SerializeField] private Button[] eventButtons = new Button[3]; // choice_1~3
+
+    private const float EventDimAlpha = 0.72f, EventDimTime = 0.15f, EventPaperTime = 0.25f, EventPaperScale = 0.92f;
     private static readonly string[] StatKeys = { "atk", "def", "maxHp" };
     private static readonly string[] StatNames = { "공격력", "방어력", "최대 HP" };
     private static readonly int[] StatPerPoint = { 2, 2, 10 };
@@ -88,6 +103,8 @@ public class GameStateManager : MonoBehaviour
     private readonly List<bool> shopEnabled = new List<bool>();
     private static readonly Color GoldColor = Hex("#FFD76A");
     private readonly int[] statPoints = new int[3];
+    private readonly bool[] eventEnabled = new bool[3];
+    private Coroutine eventRoutine;
     private GameResponse current;
     private Phase phase = Phase.Idle;
     private bool battleShown;  // 전투가 끝난 화면을 다음 행동 전까지 남겨 둠
@@ -111,6 +128,7 @@ public class GameStateManager : MonoBehaviour
         if (playerCardButton != null) playerCardButton.onClick.AddListener(OpenInfoPopup);
         if (infoCloseButton != null) infoCloseButton.onClick.AddListener(() => infoPopup.SetActive(false));
         if (infoPopup != null) infoPopup.SetActive(false);
+        SetupEventPopup();
         if (questRoot != null) questRoot.SetActive(false);
         if (actionButtonTemplate != null) actionButtonTemplate.gameObject.SetActive(false);
         if (shopRowTemplate != null) shopRowTemplate.SetActive(false);
@@ -209,6 +227,7 @@ public class GameStateManager : MonoBehaviour
             return;
         }
 
+        CloseEvent();
         if (current == null) simulation.AddLog(r.nextState.location + "에 있습니다.");
 
         if (r.HasEvents)
@@ -262,6 +281,8 @@ public class GameStateManager : MonoBehaviour
         }
 
         BuildActions(r.nextActions);
+        bool eventOpen = OpenEvent(r);
+        if (actionContainer != null) actionContainer.gameObject.SetActive(!eventOpen);
         BuildList(r);
         SetPhase(Phase.Idle);
     }
@@ -342,13 +363,8 @@ public class GameStateManager : MonoBehaviour
         Button button = Instantiate(actionButtonTemplate, actionContainer);
         button.gameObject.SetActive(true);
         button.name = "Action_" + label;
-        Sprite bg = Resources.Load<Sprite>("UI/" + sprite);
-        if (bg != null && button.image != null) button.image.sprite = bg;
-
-        TMP_Text[] texts = button.GetComponentsInChildren<TMP_Text>(true);
-        if (texts.Length > 0) { texts[0].text = label; texts[0].color = enabled ? TextColor : DimTextColor; }
+        TMP_Text[] texts = FillButton(button, label, hint, sprite, enabled);
         bool hasHint = !string.IsNullOrEmpty(hint);
-        if (texts.Length > 1) { texts[1].text = hint ?? ""; texts[1].color = enabled ? TextColor : DimTextColor; texts[1].gameObject.SetActive(hasHint); }
         if (texts.Length > 0 && !hasHint)
         {
             // hint/reason이 없으면 label을 버튼 세로 가운데로
@@ -359,6 +375,97 @@ public class GameStateManager : MonoBehaviour
         button.onClick.AddListener(() => onClick());
         actionButtons.Add(button);
         actionEnabled.Add(enabled);
+    }
+
+    /// <summary>버튼 그림과 글자(라벨, 힌트)를 채웁니다. 행동 버튼과 사건 창 선택지가 함께 씁니다.</summary>
+    private static TMP_Text[] FillButton(Button button, string label, string hint, string sprite, bool enabled)
+    {
+        Sprite bg = Resources.Load<Sprite>("UI/" + sprite);
+        if (bg != null && button.image != null) button.image.sprite = bg;
+
+        TMP_Text[] texts = button.GetComponentsInChildren<TMP_Text>(true);
+        Color color = enabled ? TextColor : DimTextColor;
+        if (texts.Length > 0) { texts[0].text = label; texts[0].color = color; }
+        if (texts.Length > 1) { texts[1].text = hint ?? ""; texts[1].color = color; texts[1].gameObject.SetActive(!string.IsNullOrEmpty(hint)); }
+        return texts;
+    }
+
+    /* ---------- 사건 창 ---------- */
+
+    private void SetupEventPopup()
+    {
+        if (eventPopup == null) return;
+        eventPopup.SetActive(false);
+        for (int i = 0; i < eventButtons.Length; i++)
+        {
+            string id = "choice_" + (i + 1);
+            if (eventButtons[i] != null) eventButtons[i].onClick.AddListener(() => Act(id));
+        }
+    }
+
+    /// <summary>사건과 선택지가 있으면 창을 엽니다. 열지 않았으면 false: 아래 행동 버튼 줄을 그대로 씁니다.</summary>
+    private bool OpenEvent(GameResponse r)
+    {
+        CloseEvent();
+        if (eventPopup == null || !r.HasStoryEvent) return false;
+
+        bool anyChoice = false;
+        for (int i = 0; i < eventButtons.Length; i++)
+        {
+            string id = "choice_" + (i + 1);
+            ActionInfo a = r.nextActions.Find(x => x.id == id);
+            eventEnabled[i] = a != null && a.enabled;
+            if (eventButtons[i] == null) continue;
+            eventButtons[i].gameObject.SetActive(a != null);
+            if (a == null) continue;
+            anyChoice = true;
+            FillButton(eventButtons[i], a.label, a.enabled ? a.hint : a.reason, a.enabled ? ButtonSprite(id) : "btn_gray", a.enabled);
+        }
+        if (!anyChoice) return false; // 고를 것이 없으면 창에 갇히므로 열지 않음
+
+        StoryEvent e = r.@event;
+        SetText(eventDay, r.nextState.day + "일차");
+        SetText(eventPlace, r.nextState.location);
+        SetText(eventTitle, e.title);
+        // TMP 설정이 한글을 글자 단위로 줄바꿈하므로, 낱말을 묶어 띄어쓰기에서만 줄을 바꿈
+        SetText(eventStory, Regex.Replace(e.story, @"\S+", "<nobr>$0</nobr>"));
+        SetText(eventAsk, e.ask);
+        if (eventAsk != null) eventAsk.gameObject.SetActive(!string.IsNullOrEmpty(e.ask));
+        if (eventArt != null)
+        {
+            Sprite art = Resources.Load<Sprite>("Art/event_" + e.id);
+            if (art == null) art = Resources.Load<Sprite>("Art/stage_" + r.nextState.mapId);
+            eventArt.sprite = art;
+            eventArt.enabled = art != null;
+        }
+
+        eventPopup.SetActive(true);
+        eventRoutine = StartCoroutine(EventOpenRoutine());
+        return true;
+    }
+
+    private void CloseEvent()
+    {
+        if (eventRoutine != null) StopCoroutine(eventRoutine);
+        eventRoutine = null;
+        if (eventPopup != null) eventPopup.SetActive(false);
+    }
+
+    private IEnumerator EventOpenRoutine()
+    {
+        for (float t = 0f; ; t += Time.unscaledDeltaTime)
+        {
+            if (eventDim != null) eventDim.color = new Color(0f, 0f, 0f, EventDimAlpha * Mathf.Clamp01(t / EventDimTime));
+            if (eventPaper != null)
+            {
+                float k = Mathf.SmoothStep(0f, 1f, t / EventPaperTime);
+                eventPaper.alpha = k;
+                eventPaper.transform.localScale = Vector3.one * Mathf.Lerp(EventPaperScale, 1f, k);
+            }
+            if (t >= EventPaperTime) break;
+            yield return null;
+        }
+        eventRoutine = null;
     }
 
     /* ---------- 목록 패널 (상점·아레나 공용, 카드 자리) ---------- */
@@ -544,16 +651,17 @@ public class GameStateManager : MonoBehaviour
     private static string JsonString(string value) =>
         "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
-    /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion=red / flee=gold / town=gray</summary>
+    /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion=red / flee=gold / town=gray / choice_1~3=red, green, orange</summary>
     private static string ButtonSprite(string id)
     {
         switch (id)
         {
-            case "adventure": case "explore": return "btn_green";
-            case "sleep": case "rest": case "choice_2": return "btn_blue";
-            case "battle": case "potion": case "arena": return "btn_red";
-            case "flee": case "shop": case "choice_1": return "btn_gold";
-            default: return "btn_gray"; // choice_3 포함
+            case "adventure": case "explore": case "choice_2": return "btn_green";
+            case "sleep": case "rest": return "btn_blue";
+            case "battle": case "potion": case "arena": case "choice_1": return "btn_red";
+            case "flee": case "shop": return "btn_gold";
+            case "town": case "choice_3": return "btn_orange";
+            default: return "btn_gray";
         }
     }
 
@@ -563,6 +671,8 @@ public class GameStateManager : MonoBehaviour
         bool idle = next == Phase.Idle;
         for (int i = 0; i < actionButtons.Count; i++) actionButtons[i].interactable = idle && actionEnabled[i];
         for (int i = 0; i < shopButtons.Count; i++) shopButtons[i].interactable = idle && shopEnabled[i]; // 요청 중에는 구입도 잠금
+        for (int i = 0; i < eventButtons.Length; i++)
+            if (eventButtons[i] != null) eventButtons[i].interactable = idle && eventEnabled[i];
         if (statPointsButton != null) statPointsButton.interactable = idle;
         if (reportButton != null) reportButton.interactable = idle;
         if (!idle && statPopup != null) statPopup.SetActive(false);
