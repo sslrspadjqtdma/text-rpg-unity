@@ -6,7 +6,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// 제목판과 두 카드(주인공·몬스터)를 그립니다. (UI_GUIDE 2·3번)
+/// 제목판과 넓은 무대(주인공·몬스터가 배경을 함께 씀)를 그립니다. (STAGE_GUIDE 2번)
 /// 캐릭터 그림은 Resources/Art/{art}_{포즈} 를 불러오고, 없는 포즈는 idle로 대신합니다.
 /// 상태는 들고 있지 않고 GameStateManager/SimulationPlayer가 부르는 대로만 그립니다.
 /// </summary>
@@ -15,29 +15,38 @@ public class SceneView : MonoBehaviour
     [Serializable]
     public class CardView
     {
-        public RectTransform root;      // 카드 470x676 (위 왼쪽 기준)
-        public Image background;        // RectMask2D 안, 비율 유지·넘치면 자름
-        public Image character;         // 640x480, 아래 가운데 기준
+        public Image shadow;            // 발밑 그림자
+        public Image character;         // 아래 가운데 기준
+        public RectTransform rim;       // 적만: 캐릭터 뒤 밝은 테두리 (스프라이트 모양 마스크 4장)
+        public Image[] rimMasks;
         public TMP_Text nameText;
-        public TMP_Text statsText;      // 내 카드만
+        public GameObject hpBar;
         public Image hpFill;
         public TMP_Text hpText;
         public Image fx;
         public TMP_Text damageText;
-        public GameObject koLabel;      // 적 카드만 ("처치")
 
         [NonSerialized] public string art = "player";
         [NonSerialized] public string pose = "idle";
         [NonSerialized] public bool dimmed; // ko 그림이 없어 hit을 어둡게 쓰는 중
         [NonSerialized] public Vector2 basePos;
         [NonSerialized] public Vector2 offset;
+        [NonSerialized] public float rise; // 데미지 숫자가 떠오른 높이
         [NonSerialized] public int hp, maxHp;
         [NonSerialized] public Coroutine poseRoutine, hpRoutine, fxRoutine, motionRoutine;
     }
 
-    private const float LeftX = 40f, RightX = 570f, SoloX = 305f; // 카드 x (1080 기준)
+    // 무대(1000x676) 왼쪽 아래 기준. x는 캐릭터 상자의 가운데
+    private const float FloorY = 150f, FxY = 350f, DamageY = 460f;
+    private const float SoloX = 500f, PlayerX = 275f, EnemyX = 740f, EnemyEnterX = 1240f;
+    private const float MoveSeconds = 0.25f; // 혼자 ↔ 둘
+    private static readonly Vector2 SoloSize = new Vector2(640f, 480f), DuoSize = new Vector2(570f, 428f);
+    private static readonly Vector2 SoloName = new Vector2(500f, 90f), DuoName = new Vector2(270f, 138f);
+    private static readonly Vector2 SoloNameSize = new Vector2(860f, 52f), DuoNameSize = new Vector2(400f, 52f);
 
     [SerializeField] private TMP_Text titleText;
+    [SerializeField] private GameObject stageRoot;
+    [SerializeField] private Image stageBackground;
     [SerializeField] private CardView playerCard = new CardView();
     [SerializeField] private CardView enemyCard = new CardView();
 
@@ -49,7 +58,10 @@ public class SceneView : MonoBehaviour
 
     private readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>();
 
-    public bool EnemyVisible => enemyCard.root != null && enemyCard.root.gameObject.activeSelf;
+    public bool EnemyVisible => enemyCard.character != null && enemyCard.character.gameObject.activeSelf;
+
+    private float duo; // 0 = 혼자, 1 = 둘
+    private string playerName = "", playerStats = "";
 
     private void Awake()
     {
@@ -62,24 +74,56 @@ public class SceneView : MonoBehaviour
 
     private static void Init(CardView card)
     {
-        if (card.character != null) card.basePos = card.character.rectTransform.anchoredPosition;
         if (card.fx != null) card.fx.gameObject.SetActive(false);
         if (card.damageText != null) card.damageText.gameObject.SetActive(false);
-        if (card.koLabel != null) card.koLabel.SetActive(false);
     }
 
     private void Update()
     {
-        // 평소 idle은 위아래 4px 숨쉬기
-        Move(playerCard);
-        Move(enemyCard);
+        duo = Mathf.MoveTowards(duo, EnemyVisible ? 1f : 0f, Time.deltaTime / MoveSeconds);
+        Layout();
     }
 
-    private static void Move(CardView card)
+    /// <summary>duo 값에 맞춰 두 캐릭터와 이름의 위치·크기를 정합니다.</summary>
+    private void Layout()
+    {
+        float k = Mathf.SmoothStep(0f, 1f, duo);
+        Place(playerCard, Mathf.Lerp(SoloX, PlayerX, k), Vector2.Lerp(SoloSize, DuoSize, k));
+        Place(enemyCard, Mathf.Lerp(EnemyEnterX, EnemyX, k), DuoSize);
+        // 혼자일 때 HP는 상태창에 있음. 이동 중에는 이름과 겹치므로 자리를 잡은 뒤 켬
+        if (playerCard.hpBar != null) playerCard.hpBar.SetActive(EnemyVisible && duo >= 1f);
+        if (playerCard.nameText != null)
+        {
+            RectTransform rt = playerCard.nameText.rectTransform;
+            rt.anchoredPosition = Vector2.Lerp(SoloName, DuoName, k);
+            rt.sizeDelta = Vector2.Lerp(SoloNameSize, DuoNameSize, k);
+        }
+    }
+
+    private static void Place(CardView card, float x, Vector2 size)
     {
         if (card.character == null) return;
+        card.basePos = new Vector2(x, FloorY);
+        // 평소 idle은 위아래 4px 숨쉬기
         float breath = card.pose == "idle" ? (Mathf.Sin(Time.time * Mathf.PI) + 1f) * 2f : 0f;
-        card.character.rectTransform.anchoredPosition = card.basePos + card.offset + new Vector2(0f, breath);
+        RectTransform rt = card.character.rectTransform;
+        rt.sizeDelta = size;
+        rt.anchoredPosition = card.basePos + card.offset + new Vector2(0f, breath);
+        if (card.rim != null)
+        {
+            card.rim.sizeDelta = size;
+            card.rim.anchoredPosition = rt.anchoredPosition;
+            card.rim.localScale = rt.localScale;
+        }
+        if (card.shadow != null) card.shadow.rectTransform.anchoredPosition = card.basePos + new Vector2(card.offset.x, 12f);
+        if (card.fx != null) card.fx.rectTransform.anchoredPosition = new Vector2(x, FxY);
+        if (card.damageText != null) card.damageText.rectTransform.anchoredPosition = new Vector2(x, DamageY + card.rise);
+    }
+
+    private void DrawPlayerName()
+    {
+        // 혼자일 때는 이름 옆에 능력치, 적이 있으면 이름만
+        if (playerCard.nameText != null) playerCard.nameText.text = EnemyVisible ? playerName : playerName + playerStats;
     }
 
     /* ---------- 상태 표시 ---------- */
@@ -91,60 +135,73 @@ public class SceneView : MonoBehaviour
 
     public void ShowPlayer(PlayerState s)
     {
-        if (playerCard.nameText != null) playerCard.nameText.text = s.nickname + " <size=80%>Lv." + s.level + "</size>";
-        if (playerCard.statsText != null) playerCard.statsText.text = "공격 " + s.atk + " · 방어 " + s.def;
+        playerName = s.nickname + " <size=80%>Lv." + s.level + "</size>";
+        playerStats = " <size=74%><color=#F0E6D0>공격 " + s.atk + " · 방어 " + s.def + "</color></size>";
+        DrawPlayerName();
         SetHp(playerCard, s.hp, s.maxHp, false);
     }
 
-    /// <summary>적 카드를 보이거나(null이면) 숨기고, 카드 위치를 맞춥니다. 적이 없으면 내 카드만 가운데.</summary>
+    /// <summary>적을 보이거나(null이면) 숨깁니다. 자리는 Update가 0.25초 동안 옮깁니다. 적이 없으면 나만 가운데.</summary>
     public void ShowEnemy(EncounterInfo enemy, int hp = -1)
     {
-        bool show = enemy != null && !enemy.IsEmpty && cardsVisible; // 목록 화면에서는 적 카드를 켜지 않음
-        if (enemyCard.root != null) enemyCard.root.gameObject.SetActive(show);
-        SetX(playerCard.root, show ? LeftX : SoloX);
-        SetX(enemyCard.root, RightX);
+        bool show = enemy != null && !enemy.IsEmpty && cardsVisible; // 목록 화면에서는 적을 켜지 않음
+        SetEnemyActive(show);
+        DrawPlayerName();
         RefreshPlayerIdle(); // 적이 보이면(전투·발견) 갑옷 idle 대신 기본 idle
-        if (!show) return;
+        if (!show)
+        {
+            Layout();
+            return;
+        }
 
         enemyCard.art = string.IsNullOrEmpty(enemy.art) ? "wolf" : enemy.art;
-        // 아레나 상대(art "player")는 주인공 그림을 좌우로 뒤집어 왼쪽을 보게 함. 배경은 bg_player
+        // 아레나 상대(art "player")는 주인공 그림을 좌우로 뒤집어 왼쪽을 보게 함
         if (enemyCard.character != null)
         {
             Vector3 scale = enemyCard.character.rectTransform.localScale;
             scale.x = enemyCard.art == "player" ? -Mathf.Abs(scale.x) : Mathf.Abs(scale.x);
             enemyCard.character.rectTransform.localScale = scale;
         }
-        if (enemyCard.background != null)
-        {
-            Sprite bg = Load("Art/bg_" + enemyCard.art);
-            if (bg != null) enemyCard.background.sprite = bg;
-        }
         if (enemyCard.nameText != null)
         {
             enemyCard.nameText.text = enemy.name + " <size=80%>Lv." + enemy.level + "</size>";
             enemyCard.nameText.color = enemy.elite ? EliteNameColor : NameColor;
         }
-        if (enemyCard.koLabel != null) enemyCard.koLabel.SetActive(false);
         SetHp(enemyCard, hp >= 0 ? hp : enemy.maxHp, enemy.maxHp, false);
         SetPose(enemyCard, "idle");
+        Layout();
     }
 
-    /// <summary>상점에서는 카드 자리에 목록을 놓으므로 두 카드를 숨깁니다. 다시 보일 때 적 카드는 ShowEnemy가 맞춥니다.</summary>
+    private void SetEnemyActive(bool show)
+    {
+        if (enemyCard.shadow != null) enemyCard.shadow.gameObject.SetActive(show);
+        if (enemyCard.rim != null) enemyCard.rim.gameObject.SetActive(show);
+        if (enemyCard.character != null) enemyCard.character.gameObject.SetActive(show);
+        if (enemyCard.nameText != null) enemyCard.nameText.gameObject.SetActive(show);
+        if (enemyCard.hpBar != null) enemyCard.hpBar.SetActive(show);
+        if (show) return;
+        if (enemyCard.fx != null) enemyCard.fx.gameObject.SetActive(false);
+        if (enemyCard.damageText != null) enemyCard.damageText.gameObject.SetActive(false);
+    }
+
+    /// <summary>상점·아레나 목록은 무대 자리에 놓으므로 무대를 숨깁니다. 다시 보일 때 적은 ShowEnemy가 맞춥니다.</summary>
     public void SetCardsVisible(bool show)
     {
         cardsVisible = show;
-        if (playerCard.root != null) playerCard.root.gameObject.SetActive(show);
-        if (!show && enemyCard.root != null) enemyCard.root.gameObject.SetActive(false);
+        if (stageRoot != null) stageRoot.SetActive(show);
+        if (show) return;
+        SetEnemyActive(false);
+        duo = 0f; // 다시 열릴 때 혼자 자리에서 시작
     }
 
     private bool cardsVisible = true;
     private Coroutine bgRoutine;
 
-    /// <summary>내 카드 배경: mapId가 있으면 Art/map_{mapId}, 없거나 파일이 없으면 Art/bg_player. fade면 0.4초.</summary>
+    /// <summary>무대 배경: mapId가 있으면 Art/stage_{mapId}, 없거나 파일이 없으면 Art/stage_town. fade면 0.4초.</summary>
     public void SetPlayerBackground(string mapId, bool fade)
     {
-        Image image = playerCard.background;
-        Sprite sprite = (string.IsNullOrEmpty(mapId) ? null : Load("Art/map_" + mapId)) ?? Load("Art/bg_player");
+        Image image = stageBackground;
+        Sprite sprite = (string.IsNullOrEmpty(mapId) ? null : Load("Art/stage_" + mapId)) ?? Load("Art/stage_town");
         if (image == null || sprite == null) return;
         if (!fade || !isActiveAndEnabled)
         {
@@ -176,11 +233,6 @@ public class SceneView : MonoBehaviour
         }
         image.color = Color.white;
         bgRoutine = null;
-    }
-
-    private static void SetX(RectTransform rt, float x)
-    {
-        if (rt != null) rt.anchoredPosition = new Vector2(x, rt.anchoredPosition.y);
     }
 
     /* ---------- 포즈 ---------- */
@@ -217,6 +269,8 @@ public class SceneView : MonoBehaviour
         // ko 그림이 없으면(아레나 상대 player) hit 그림을 어둡게
         bool dim = pose == "ko" && !HasPose(card.art, "ko");
         card.character.sprite = dim ? PoseSprite(card.art, "hit") : PoseSprite(card.art, pose);
+        if (card.rimMasks != null)
+            foreach (Image mask in card.rimMasks) mask.sprite = card.character.sprite;
         if (dim) card.character.color = KoDim;
         else if (card.dimmed) card.character.color = Color.white;
         card.dimmed = dim;
@@ -300,12 +354,15 @@ public class SceneView : MonoBehaviour
         {
             card.poseRoutine = card.hpRoutine = card.fxRoutine = card.motionRoutine = null;
             card.offset = Vector2.zero;
+            card.rise = 0f;
             if (card.character != null) card.character.color = Color.white;
             if (card.fx != null) card.fx.gameObject.SetActive(false);
             if (card.damageText != null) card.damageText.gameObject.SetActive(false);
             SetPose(card, "idle");
         }
         SetHp(playerCard, playerHp, playerCard.maxHp, false);
+        duo = EnemyVisible ? 1f : 0f;
+        Layout();
         if (EnemyVisible)
         {
             SetHp(enemyCard, enemyHp, enemyCard.maxHp, false);
@@ -369,16 +426,13 @@ public class SceneView : MonoBehaviour
                 card.fx.gameObject.SetActive(true);
             }
         }
-        RectTransform numRt = null;
-        Vector2 numBase = Vector2.zero;
         if (card.damageText != null)
         {
             card.damageText.text = "-" + value;
             card.damageText.fontSize = isSkill ? 110 : 72;
             card.damageText.color = isSkill ? SkillColor : Color.white;
             card.damageText.gameObject.SetActive(true);
-            numRt = card.damageText.rectTransform;
-            numBase = numRt.anchoredPosition;
+            card.rise = 0f;
         }
 
         const float duration = 0.55f;
@@ -387,20 +441,17 @@ public class SceneView : MonoBehaviour
             float k = t / duration;
             float alpha = k < 0.6f ? 1f : 1f - (k - 0.6f) / 0.4f;
             if (card.fx != null) card.fx.color = new Color(1f, 1f, 1f, alpha);
-            if (numRt != null)
+            if (card.damageText != null)
             {
-                numRt.anchoredPosition = numBase + new Vector2(0f, 30f * k);
+                card.rise = 30f * k; // 위치는 Place가 맞춤
                 Color c = card.damageText.color;
                 card.damageText.color = new Color(c.r, c.g, c.b, alpha);
             }
             yield return null;
         }
         if (card.fx != null) card.fx.gameObject.SetActive(false);
-        if (numRt != null)
-        {
-            numRt.anchoredPosition = numBase;
-            card.damageText.gameObject.SetActive(false);
-        }
+        card.rise = 0f;
+        if (card.damageText != null) card.damageText.gameObject.SetActive(false);
         card.fxRoutine = null;
     }
 

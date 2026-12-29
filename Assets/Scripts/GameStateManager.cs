@@ -293,7 +293,8 @@ public class GameStateManager : MonoBehaviour
         bool list = r.scene == "shop" || r.scene == "arena";
         SetScreen(list, r.scene == "arena", encounter ? r.encounter : null);
         sceneView.SetPlayerPose("idle");
-        sceneView.SetTitle(r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : encounter ? "몬스터 발견" : "모험");
+        bool choice = r.nextActions.Exists(a => a.id == "choice_1");
+        sceneView.SetTitle(choice ? "선택의 순간" : r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : encounter ? "몬스터 발견" : "모험");
         // 모험·몬스터 발견은 지역 배경, 그 밖(마을·상점)은 bg_player. 전투 중에는 이 함수가 불리지 않아 지역 배경 유지
         bool field = r.scene == "adventure" || r.scene == "encounter";
         sceneView.SetPlayerBackground(field ? r.nextState.mapId : null, false);
@@ -549,10 +550,10 @@ public class GameStateManager : MonoBehaviour
         switch (id)
         {
             case "adventure": case "explore": return "btn_green";
-            case "sleep": case "rest": return "btn_blue";
+            case "sleep": case "rest": case "choice_2": return "btn_blue";
             case "battle": case "potion": case "arena": return "btn_red";
-            case "flee": case "shop": return "btn_gold";
-            default: return "btn_gray";
+            case "flee": case "shop": case "choice_1": return "btn_gold";
+            default: return "btn_gray"; // choice_3 포함
         }
     }
 

@@ -88,6 +88,7 @@ public class SimulationPlayer : MonoBehaviour
         else if (outcome == "MONSTER" && result.HasEncounter)
         {
             sceneView.SetPlayerPose("idle");
+            sceneView.SetPlayerBackground(result.nextState.mapId, false); // 발견 화면부터 지역 배경
             sceneView.ShowEnemy(result.encounter);
             sceneView.SetTitle("몬스터 발견");
             sceneView.PlayDiscover();

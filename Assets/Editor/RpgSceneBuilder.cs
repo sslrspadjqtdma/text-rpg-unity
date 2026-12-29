@@ -13,15 +13,15 @@ using UnityEngine.UI;
 /// <summary>
 /// Tools/Build RPG Scene: 이미지 import 설정 → Dynamic TMP 폰트 → 씬·UI·참조 연결 → Assets/Scenes/RPG.unity 저장·빌드 목록 등록.
 /// 씬은 매번 새로 만들어 같은 경로에 덮어쓰므로, 다시 눌러도 오브젝트·폰트·빌드 목록이 중복되지 않습니다.
-/// 배치 숫자는 Docs/UI_GUIDE.md 2번 (1080x1920, y는 위에서부터).
+/// 배치 숫자는 Docs/UI_GUIDE.md 2번, 무대는 Docs/STAGE_GUIDE.md 2번 (1080x1920, y는 위에서부터).
 /// </summary>
 public static class RpgSceneBuilder
 {
     private const string ScenePath = "Assets/Scenes/RPG.unity";
     private const string FontFolder = "Assets/Fonts";
     private const string ResourcesRoot = "Assets/Resources/";
-    private const float LogLineHeight = 38f;  // 로그 한 줄 높이 (글자 28)
-    private const int LogVisibleLines = 6;     // Viewport = 6줄 = 228, 로그창 280에서 위아래 여백 26
+    private const float LogLineHeight = 40f;  // 로그 한 줄 높이 (글자 28)
+    private const int LogVisibleLines = 6;     // Viewport = 6줄 = 240, 로그창 280에서 위아래 여백 20
     private const float ButtonPadX = 20f, ButtonPadY = 14f; // GameStateManager와 같은 값
 
     private static readonly Color Background = Hex("#0B1420");
@@ -49,6 +49,7 @@ public static class RpgSceneBuilder
     };
 
     private static TMP_FontAsset font;
+    private static Material shadowMaterial;
     private static int uiLayer;
 
     [MenuItem("Tools/Build RPG Scene")]
@@ -59,6 +60,7 @@ public static class RpgSceneBuilder
         ImportSprites();
         font = CreateOrLoadFont();
         if (font == null) return;
+        shadowMaterial = CreateOrUpdateShadowMaterial();
 
         uiLayer = LayerMask.NameToLayer("UI");
         Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -156,6 +158,37 @@ public static class RpgSceneBuilder
         return asset;
     }
 
+    /// <summary>글자 아래쪽 어두운 그림자(Underlay). 상태창·무대·버튼이 함께 쓰는 머티리얼 1개.</summary>
+    private static Material CreateOrUpdateShadowMaterial()
+    {
+        string path = FontFolder + "/" + font.name + " Shadow.mat";
+        var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material == null)
+        {
+            material = new Material(font.material);
+            AssetDatabase.CreateAsset(material, path);
+        }
+        else
+        {
+            material.shader = font.material.shader;
+            material.CopyPropertiesFromMaterial(font.material);
+        }
+        material.name = font.name + " Shadow";
+        material.EnableKeyword("UNDERLAY_ON");
+        material.SetColor("_UnderlayColor", new Color(0f, 0f, 0f, 0.85f));
+        material.SetFloat("_UnderlayOffsetX", 0f);
+        material.SetFloat("_UnderlayOffsetY", -0.7f);
+        material.SetFloat("_UnderlayDilate", 0.15f);
+        material.SetFloat("_UnderlaySoftness", 0.2f);
+        EditorUtility.SetDirty(material);
+        return material;
+    }
+
+    private static void AddTextShadow(Transform parent)
+    {
+        foreach (TMP_Text text in parent.GetComponentsInChildren<TMP_Text>(true)) text.fontSharedMaterial = shadowMaterial;
+    }
+
     /* ---------- 3. 씬 ---------- */
 
     private static void BuildScene()
@@ -186,8 +219,11 @@ public static class RpgSceneBuilder
         scaler.matchWidthOrHeight = 0.5f;
         scaler.referencePixelsPerUnit = 100f;
 
-        Image bg = Stretch(canvasGo.transform, "Background", 0, 0, 0, 0).gameObject.AddComponent<Image>();
-        bg.color = Background;
+        // 화면 비율이 달라도 비율을 유지하며 화면을 채움
+        Image bg = Simple(Stretch(canvasGo.transform, "Background", 0, 0, 0, 0), "UI/screen_bg");
+        var bgFitter = bg.gameObject.AddComponent<AspectRatioFitter>();
+        bgFitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+        bgFitter.aspectRatio = 1080f / 1920f;
 
         // 1080x1920 기준 영역. 화면 비율이 달라도 가운데에 놓입니다.
         var root = NewRect(canvasGo.transform, "Root");
@@ -208,13 +244,16 @@ public static class RpgSceneBuilder
         BuildStatus(root, gmSo);
         BuildQuest(root, gmSo);
         BuildTitle(root, viewSo, simSo, gmSo);
-        Set(gmSo, "playerCardButton", BuildCard(root, viewSo, "playerCard", 40f, true));
-        BuildCard(root, viewSo, "enemyCard", 570f, false);
+        BuildStage(root, viewSo, gmSo);
         BuildShop(root, gmSo);
         BuildLog(root, simSo);
         BuildActions(root, gmSo);
         BuildStatPopup(root, gmSo);
         BuildInfoPopup(root, gmSo);
+
+        AddTextShadow(root.Find("StatusPanel"));
+        AddTextShadow(root.Find("Stage"));
+        foreach (Button button in root.GetComponentsInChildren<Button>(true)) AddTextShadow(button.transform);
 
         viewSo.ApplyModifiedPropertiesWithoutUndo();
         simSo.ApplyModifiedPropertiesWithoutUndo();
@@ -295,76 +334,91 @@ public static class RpgSceneBuilder
         Set(gm, "reportButton", BadgeButton(Rect(root, "ReportButton", 820, 640, 220, 64), "AI 전투 리포트", 26, out _));
     }
 
-    // 카드 y732 h676 폭 470: 배경 → 테두리 → 캐릭터 → 이름+Lv, HP 바
-    private static Button BuildCard(RectTransform root, SerializedObject view, string field, float x, bool isPlayer)
+    // 무대 x40 y732 w1000 h676. 겹치는 순서: 배경 → 그늘 → 그림자 → 캐릭터 → 이름·HP → 효과 → 테두리 → 데미지 숫자
+    // 캐릭터·이름·효과의 위치와 크기는 실행 중에 SceneView.Layout이 맞춤
+    private static void BuildStage(RectTransform root, SerializedObject view, SerializedObject gm)
     {
-        const float cardH = 676f;
-        var card = Rect(root, isPlayer ? "PlayerCard" : "EnemyCard", x, 732, 470, cardH);
-        Set(view, field + ".root", card);
+        var stage = Rect(root, "Stage", 40, 732, 1000, 676);
+        Set(view, "stageRoot", stage.gameObject);
 
-        // 배경: 테두리에서 36 안쪽, 비율 유지하고 넘치면 자름
-        var area = Rect(card, "BackgroundArea", 36, 36, 398, 604);
-        area.gameObject.AddComponent<RectMask2D>();
-        var bgRt = NewRect(area, "Background");
-        bgRt.anchorMin = bgRt.anchorMax = bgRt.pivot = new Vector2(0.5f, 0.5f);
-        bgRt.sizeDelta = new Vector2(398, 604);
-        Image bg = Simple(bgRt, isPlayer ? "Art/bg_player" : "Art/bg_wolf");
-        var fitter = bgRt.gameObject.AddComponent<AspectRatioFitter>();
-        fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
-        fitter.aspectRatio = 600f / 840f;
-        Set(view, field + ".background", bg);
+        // 그림 영역(36 안쪽 928x604) 밖은 자름. 좌표는 무대 기준 그대로
+        var area = Stretch(stage, "Area", 0, 0, 0, 0);
+        area.gameObject.AddComponent<RectMask2D>().padding = new Vector4(36, 36, 36, 36);
+        Set(view, "stageBackground", Simple(Rect(area, "Background", 36, 36, 928, 604), "Art/stage_town"));
+        Simple(Rect(area, "Shade", 36, 36, 928, 604), "UI/stage_shade");
 
-        Simple(Rect(card, "Frame", 0, 0, 470, cardH), isPlayer ? "UI/card_player" : "UI/card_enemy");
+        Set(view, "playerCard.shadow", Simple(OnStage(area, "PlayerShadow", 500, 162, 240, 60, 0.5f), "UI/shadow"));
+        Set(view, "enemyCard.shadow", Simple(OnStage(area, "EnemyShadow", 740, 162, 340, 60, 0.5f), "UI/shadow"));
+        BuildRim(area, view);
+        Image enemy = Simple(OnStage(area, "Enemy", 740, 150, 570, 428, 0f), "Art/wolf_idle");
+        Image player = Simple(OnStage(area, "Player", 500, 150, 640, 480, 0f), "Art/player_idle");
+        Set(view, "enemyCard.character", enemy);
+        Set(view, "playerCard.character", player);
 
-        // 캐릭터 640x480: 가로 가운데, 상자 아래가 카드 바닥에서 192 위. 자르지 않음
-        var charRt = NewRect(card, "Character");
-        charRt.anchorMin = charRt.anchorMax = charRt.pivot = new Vector2(0.5f, 0f);
-        charRt.anchoredPosition = new Vector2(0f, 192f);
-        charRt.sizeDelta = new Vector2(640f, 480f);
-        Set(view, field + ".character", Simple(charRt, isPlayer ? "Art/player_idle" : "Art/wolf_idle"));
-
-        float nameY = isPlayer ? cardH - 182 : cardH - 150;
-        Set(view, field + ".nameText", Fit(Text(Rect(card, "Name", 20, nameY, 430, 52), isPlayer ? "나그네 Lv.1" : "검은늑대 Lv.1", 38, NameColor, TextAlignmentOptions.Center)));
-        if (isPlayer)
-            Set(view, field + ".statsText", Fit(Text(Rect(card, "Stats", 20, cardH - 128, 430, 38), "공격 0 · 방어 0", 28, TextColor, TextAlignmentOptions.Center)));
-
-        Image fill = Bar(card, "HpBar", 40, cardH - 86, 390, HpColor, out TMP_Text hpText);
-        Set(view, field + ".hpFill", fill);
-        Set(view, field + ".hpText", hpText);
-
-        // 타격 효과와 숫자 (캐릭터 상자 가운데)
-        var fxRt = Centered(card, "Fx", 432f, 300f, 300f);
-        Image fx = Simple(fxRt, "UI/fx_hit");
-        fx.SetNativeSize();
-        fxRt.gameObject.SetActive(false);
-        Set(view, field + ".fx", fx);
-
-        TMP_Text damage = Text(Centered(card, "Damage", 440f, 420f, 150f), "-0", 72, Color.white, TextAlignmentOptions.Center);
-        damage.gameObject.SetActive(false);
-        Set(view, field + ".damageText", damage);
-
-        if (!isPlayer)
-        {
-            card.gameObject.SetActive(false); // 적이 없으면 내 카드만 가운데
-            return null;
-        }
-
-        // "눌러서 정보 보기": HP 바 아래와 테두리 안쪽(36) 사이에 22px 이상 남을 때만. 지금 배치는 2px라 생략됨
-        float barBottom = cardH - 86 + 48, innerBottom = cardH - 36;
-        if (innerBottom - barBottom >= 22)
-            Fit(Text(Rect(card, "InfoHint", 40, barBottom, 390, innerBottom - barBottom), "눌러서 정보 보기", 22, TextColor, TextAlignmentOptions.Center));
-
-        // 카드 전체를 누르는 투명 버튼 (맨 위)
-        var hit = Stretch(card, "InfoButton", 0, 0, 0, 0);
+        // 캐릭터와 그 아래 이름을 누르는 투명 버튼. 캐릭터의 자식이라 자리를 따라감
+        var hit = Stretch(player.transform, "InfoButton", 60, -110, 60, 0);
         var hitImage = hit.gameObject.AddComponent<Image>();
         hitImage.color = Color.clear;
-        var cardButton = hit.gameObject.AddComponent<Button>();
-        cardButton.transition = Selectable.Transition.None;
-        cardButton.targetGraphic = hitImage;
-        return cardButton;
+        var infoButton = hit.gameObject.AddComponent<Button>();
+        infoButton.transition = Selectable.Transition.None;
+        infoButton.targetGraphic = hitImage;
+        Set(gm, "playerCardButton", infoButton);
+
+        BuildNameAndHp(stage, view, "playerCard", "Player", 270, "나그네 Lv.1");
+        BuildNameAndHp(stage, view, "enemyCard", "Enemy", 730, "검은늑대 Lv.1");
+        BuildFx(stage, view, "playerCard", "PlayerFx", 500);
+        BuildFx(stage, view, "enemyCard", "EnemyFx", 740);
+        Simple(Stretch(stage, "Frame", 0, 0, 0, 0), "UI/stage_frame");
+        BuildDamage(stage, view, "playerCard", "PlayerDamage", 500);
+        BuildDamage(stage, view, "enemyCard", "EnemyDamage", 740);
     }
 
-    // 상점 목록: 카드 자리(y732 h676, 폭 1000). 한 줄 84 x 7줄 = 588, 위아래 여백 44로 스크롤 없이 다 보임
+    // 적 뒤의 밝은 테두리: 스프라이트 모양 마스크로 흰색 25%를 상하좌우 3px 밀어 그림.
+    // 스프라이트에 흰색을 곱하면 검은 가장자리가 그대로 검어서 마스크를 씀
+    private static void BuildRim(RectTransform area, SerializedObject view)
+    {
+        var rim = OnStage(area, "EnemyRim", 740, 150, 570, 428, 0f);
+        Set(view, "enemyCard.rim", rim);
+        Vector2[] offsets = { new Vector2(-3, 0), new Vector2(3, 0), new Vector2(0, -3), new Vector2(0, 3) };
+        view.FindProperty("enemyCard.rimMasks").arraySize = offsets.Length;
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            var maskRt = Stretch(rim, "Rim" + i, offsets[i].x, offsets[i].y, -offsets[i].x, -offsets[i].y);
+            Image shape = Simple(maskRt, "Art/wolf_idle");
+            maskRt.gameObject.AddComponent<Mask>().showMaskGraphic = false;
+            var white = Stretch(maskRt, "White", 0, 0, 0, 0).gameObject.AddComponent<Image>();
+            white.color = new Color(1f, 1f, 1f, 0.25f);
+            white.raycastTarget = false;
+            Set(view, "enemyCard.rimMasks.Array.data[" + i + "]", shape);
+        }
+    }
+
+    // 이름 y512, HP 바 y564 w380
+    private static void BuildNameAndHp(RectTransform stage, SerializedObject view, string field, string name, float centerX, string label)
+    {
+        Set(view, field + ".nameText", Fit(Text(OnStage(stage, name + "Name", centerX, 138, 400, 52, 0.5f), label, 38, NameColor, TextAlignmentOptions.Center)));
+        Image fill = Bar(stage, name + "HpBar", centerX - 190, 564, 380, HpColor, out TMP_Text hpText);
+        Set(view, field + ".hpBar", fill.transform.parent.gameObject);
+        Set(view, field + ".hpFill", fill);
+        Set(view, field + ".hpText", hpText);
+    }
+
+    private static void BuildFx(RectTransform stage, SerializedObject view, string field, string name, float x)
+    {
+        Image fx = Simple(OnStage(stage, name, x, 350, 300, 300, 0.5f), "UI/fx_hit");
+        fx.SetNativeSize();
+        fx.gameObject.SetActive(false);
+        Set(view, field + ".fx", fx);
+    }
+
+    private static void BuildDamage(RectTransform stage, SerializedObject view, string field, string name, float x)
+    {
+        TMP_Text damage = Text(OnStage(stage, name, x, 460, 420, 150, 0.5f), "-0", 72, Color.white, TextAlignmentOptions.Center);
+        damage.gameObject.SetActive(false);
+        Set(view, field + ".damageText", damage);
+    }
+
+    // 상점 목록: 무대 자리(y732 h676, 폭 1000). 한 줄 84 x 7줄 = 588, 위아래 여백 44로 스크롤 없이 다 보임
     private static void BuildShop(RectTransform root, SerializedObject gm)
     {
         const float rowH = 84f, rowsW = 912f;
@@ -571,13 +625,13 @@ public static class RpgSceneBuilder
         return rt;
     }
 
-    /// <summary>카드 바닥에서 centerY 위, 가로 가운데.</summary>
-    private static RectTransform Centered(Transform parent, string name, float centerY, float w, float h)
+    /// <summary>무대 왼쪽 아래 기준 x(가운데), y. pivotY 0이면 y가 상자 아래, 0.5면 상자 가운데.</summary>
+    private static RectTransform OnStage(Transform parent, string name, float x, float y, float w, float h, float pivotY)
     {
         var rt = NewRect(parent, name);
-        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0f);
-        rt.pivot = new Vector2(0.5f, 0.5f);
-        rt.anchoredPosition = new Vector2(0f, centerY);
+        rt.anchorMin = rt.anchorMax = Vector2.zero;
+        rt.pivot = new Vector2(0.5f, pivotY);
+        rt.anchoredPosition = new Vector2(x, y);
         rt.sizeDelta = new Vector2(w, h);
         return rt;
     }
