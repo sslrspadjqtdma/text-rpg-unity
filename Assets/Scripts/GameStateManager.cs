@@ -50,7 +50,7 @@ public class GameStateManager : MonoBehaviour
     [SerializeField] private Transform actionContainer;   // Horizontal Layout Group
     [SerializeField] private Button actionButtonTemplate; // 꺼 둔 버튼. 자식 TMP_Text 2개: 라벨, 힌트
 
-    [Header("상점 목록 (scene \"shop\", 카드 자리)")]
+    [Header("목록 패널 (장터·아레나·지역 공용, 카드 자리)")]
     [SerializeField] private GameObject shopRoot;
     [SerializeField] private Transform shopContainer;      // Vertical Layout Group
     [SerializeField] private GameObject shopRowTemplate;   // 꺼 둔 줄. 자식: Name, Effect(TMP), Buy(Button + TMP)
@@ -62,6 +62,13 @@ public class GameStateManager : MonoBehaviour
     [Header("지역 고르기 (scene \"map\", 목록 패널 안의 스크롤, MAP_GUIDE)")]
     [SerializeField] private ScrollRect mapScroll;
     [SerializeField] private GameObject mapRowTemplate;    // 꺼 둔 줄. 자식: Art(Image), Name, Info, Reward(TMP), Go(Button + TMP)
+
+    [Header("장터 (scene \"shop\", 목록 패널 안, MARKET_GUIDE)")]
+    [SerializeField] private Button[] marketTabs = new Button[2]; // 상점, 대장간
+    [SerializeField] private ScrollRect marketScroll;      // 상점 탭
+    [SerializeField] private GameObject marketRowTemplate; // 꺼 둔 줄. 자식: Name, Effect(TMP), Buy(Button + TMP)
+    [SerializeField] private RectTransform smithRoot;      // 대장간 탭
+    [SerializeField] private GameObject smithSlotTemplate; // 꺼 둔 칸. 자식: Name, Effect(TMP), Steps(칸마다 Fill), Up(Button + TMP 2개), Flash(Image)
 
     [Header("AI 전투 리포트 (제목판 오른쪽 badge)")]
     [SerializeField] private Button reportButton;
@@ -114,6 +121,9 @@ public class GameStateManager : MonoBehaviour
     private bool battleShown;  // 전투가 끝난 화면을 다음 행동 전까지 남겨 둠
     private string lastLogId;
     private int arenaTab; // 0 상대, 1 랭킹, 2 전적
+    private int marketTab; // 0 상점, 1 대장간
+    private bool smithTalked; // 이번에 장터에 들어온 뒤 대장장이 말을 로그에 썼는지
+    private string smithPending; // 응답을 기다리는 강화 itemId
 
     private void Start()
     {
@@ -143,6 +153,11 @@ public class GameStateManager : MonoBehaviour
             int index = i;
             if (arenaTabs[i] != null) arenaTabs[i].onClick.AddListener(() => SelectArenaTab(index));
         }
+        for (int i = 0; i < marketTabs.Length; i++)
+        {
+            int index = i;
+            if (marketTabs[i] != null) marketTabs[i].onClick.AddListener(() => SelectMarketTab(index));
+        }
         Sync(); // React가 토큰을 붙여 login을 보내 줍니다.
     }
 
@@ -164,11 +179,11 @@ public class GameStateManager : MonoBehaviour
 
     private void Sync() => Send("{\"action\":\"login\"}");
 
-    /// <summary>상점 구입 버튼이 부릅니다.</summary>
-    private void Buy(string itemId)
+    /// <summary>장터의 구입·강화 버튼이 부릅니다.</summary>
+    private bool Buy(string itemId)
     {
-        if (phase != Phase.Idle) return;
-        Send("{\"action\":\"buy\",\"itemId\":\"" + itemId.Replace("\\", "").Replace("\"", "") + "\"}");
+        if (phase != Phase.Idle) return false;
+        return Send("{\"action\":\"buy\",\"itemId\":\"" + itemId.Replace("\\", "").Replace("\"", "") + "\"}");
     }
 
     private void RequestReport()
@@ -196,6 +211,8 @@ public class GameStateManager : MonoBehaviour
 
     private void OnResponse(string json)
     {
+        string upgradeId = smithPending;
+        smithPending = null;
         GameResponse r = null;
         try
         {
@@ -239,11 +256,14 @@ public class GameStateManager : MonoBehaviour
         {
             SetPhase(Phase.Playing);
             if (r.HasEnemy) SetScreen(false, false, null); // battle·pvp_battle: 재생 전에 목록을 숨기고 카드를 켬
+            FlashSmith(upgradeId, current, r);
             simulation.Play(r, () => ApplyState(r));
         }
         else
         {
+            GameResponse before = current;
             ApplyState(r);
+            FlashSmith(upgradeId, before, r); // 다시 그린 칸을 밝힘
         }
     }
 
@@ -251,6 +271,8 @@ public class GameStateManager : MonoBehaviour
     private void ApplyState(GameResponse r)
     {
         if (r.scene == "arena" && current?.scene != "arena") arenaTab = 0; // 들어올 때는 "상대" 탭
+        bool enterMarket = r.scene == "shop" && current?.scene != "shop";
+        if (enterMarket) { marketTab = 0; smithTalked = false; } // 들어올 때는 "상점" 탭
         bool enterMap = r.scene == "map" && current?.scene != "map";
         current = r;
         PlayerState s = r.nextState;
@@ -293,14 +315,19 @@ public class GameStateManager : MonoBehaviour
         if (actionContainer != null) actionContainer.gameObject.SetActive(!eventOpen);
         BuildList(r);
         if (enterMap) ScrollToHighestMap(r.maps);
+        if (enterMarket && marketScroll != null)
+        {
+            marketScroll.StopMovement();
+            marketScroll.content.anchoredPosition = Vector2.zero;
+        }
         SetPhase(Phase.Idle);
     }
 
     /// <summary>
-    /// 카드·상점 패널·아레나 머리글/탭의 표시를 정하는 유일한 곳. list면 패널만(arena면 머리글·탭 포함), 아니면 카드만.
+    /// 카드·목록 패널·아레나 머리글/탭·장터 탭의 표시를 정하는 유일한 곳. list면 패널만(arena면 머리글·탭 포함), 아니면 카드만.
     /// 부르는 곳: Start, ShowSceneView(장면 반영), 전투 재생 직전. 전투 뒤 결과 카드는 다음 행동 전까지 그대로 둠.
     /// </summary>
-    private void SetScreen(bool list, bool arena, EncounterInfo enemy, bool map = false)
+    private void SetScreen(bool list, bool arena, EncounterInfo enemy, bool map = false, bool market = false)
     {
         if (shopRoot != null) shopRoot.SetActive(list);
         if (mapScroll != null) mapScroll.gameObject.SetActive(list && map);
@@ -313,6 +340,13 @@ public class GameStateManager : MonoBehaviour
             tab.gameObject.SetActive(list && arena);
             tab.interactable = true; // 탭은 서버 요청이 없으므로 잠그지 않음
         }
+        foreach (Button tab in marketTabs)
+        {
+            if (tab == null) continue;
+            tab.gameObject.SetActive(list && market);
+            tab.interactable = true;
+        }
+        ShowMarketTab(list && market);
         sceneView.SetCardsVisible(!list);
         sceneView.ShowEnemy(list ? null : enemy);
     }
@@ -322,10 +356,10 @@ public class GameStateManager : MonoBehaviour
     {
         bool encounter = r.scene == "encounter" && r.HasEncounter;
         bool list = r.scene == "shop" || r.scene == "arena" || r.scene == "map";
-        SetScreen(list, r.scene == "arena", encounter ? r.encounter : null, r.scene == "map");
+        SetScreen(list, r.scene == "arena", encounter ? r.encounter : null, r.scene == "map", r.scene == "shop");
         sceneView.SetPlayerPose("idle");
         bool choice = r.nextActions.Exists(a => a.id == "choice_1");
-        sceneView.SetTitle(choice ? "선택의 순간" : r.scene == "town" ? "마을" : r.scene == "shop" ? "상점" : r.scene == "arena" ? "아레나" : r.scene == "map" ? "어디로 떠날까" : encounter ? "몬스터 발견" : "모험");
+        sceneView.SetTitle(choice ? "선택의 순간" : r.scene == "town" ? "마을" : r.scene == "shop" ? "장터" : r.scene == "arena" ? "아레나" : r.scene == "map" ? "어디로 떠날까" : encounter ? "몬스터 발견" : "모험");
         // 모험·몬스터 발견은 지역 배경, 그 밖(마을·상점)은 bg_player. 전투 중에는 이 함수가 불리지 않아 지역 배경 유지
         bool field = r.scene == "adventure" || r.scene == "encounter";
         sceneView.SetPlayerBackground(field ? r.nextState.mapId : null, false);
@@ -478,10 +512,9 @@ public class GameStateManager : MonoBehaviour
         eventRoutine = null;
     }
 
-    /* ---------- 목록 패널 (상점·아레나 공용, 카드 자리) ---------- */
+    /* ---------- 목록 패널 (카드 자리) ---------- */
 
     private const float ListPadX = 16f, ListButtonW = 210f;
-    private static readonly Vector2 ShopRowsPos = new Vector2(44f, -44f), ShopRowsSize = new Vector2(912f, 588f);   // 84 x 7
     // 아레나: 시즌(y28) · 머리글(y66) · 탭(y114) 아래 60 x 7, 그 아래 지난주 1위(y604)
     private static readonly Vector2 ArenaRowsPos = new Vector2(44f, -178f), ArenaRowsSize = new Vector2(912f, 420f);
     private static readonly string[] ArenaTabNames = { "상대", "랭킹", "전적" };
@@ -492,16 +525,6 @@ public class GameStateManager : MonoBehaviour
         shopRows.Clear();
         shopButtons.Clear();
         shopEnabled.Clear();
-    }
-
-    /// <summary>상점/아레나에 맞게 줄 영역 위치만 바꿉니다. 표시 여부는 SetScreen.</summary>
-    private void SetListMode(bool arena)
-    {
-        if (shopContainer is RectTransform rows)
-        {
-            rows.anchoredPosition = arena ? ArenaRowsPos : ShopRowsPos;
-            rows.sizeDelta = arena ? ArenaRowsSize : ShopRowsSize;
-        }
     }
 
     /// <summary>
@@ -568,27 +591,175 @@ public class GameStateManager : MonoBehaviour
     private void BuildList(GameResponse r)
     {
         ClearList();
-        if (shopContainer == null || shopRowTemplate == null) return;
         if (r.scene == "shop")
         {
-            SetListMode(false);
-            foreach (ShopItem item in r.shop)
-            {
-                string id = item.id;
-                // 살 수 없어도 가격은 effect 옆에 표시. 장착 중이면 금색
-                AddListRow(84f, item.name, item.equipped ? GoldColor : TextColor, item.effect + " · " + item.price + "G",
-                    item.enabled ? item.price + "G" : item.reason, "btn_gold", item.enabled, () => Buy(id));
-            }
+            BuildMarket(r);
         }
         else if (r.scene == "arena")
         {
-            SetListMode(true);
+            if (shopContainer == null || shopRowTemplate == null) return;
+            if (shopContainer is RectTransform rows)
+            {
+                rows.anchoredPosition = ArenaRowsPos;
+                rows.sizeDelta = ArenaRowsSize;
+            }
             BuildArena(r.arena);
         }
         else if (r.scene == "map")
         {
             BuildMaps(r.maps);
         }
+    }
+
+    /* ---------- 장터 ---------- */
+
+    private const float MarketRowH = 120f, SmithSlotH = 232f, SmithSlotGap = 14f, SmithTop = 5f;
+    private const float SmithFlashTime = 0.2f, SmithFlashAlpha = 0.55f;
+    private static readonly string[] MarketTabNames = { "상점", "대장간" };
+    private static readonly Color StepOnColor = Hex("#D6AA5C"), StepOffColor = Hex("#28364E");
+    private static readonly Color FlashFailColor = Hex("#E0483A");
+
+    /// <summary>탭에 맞는 목록만 켭니다.</summary>
+    private void ShowMarketTab(bool market)
+    {
+        if (marketScroll != null) marketScroll.gameObject.SetActive(market && marketTab == 0);
+        if (smithRoot != null) smithRoot.gameObject.SetActive(market && marketTab == 1);
+    }
+
+    private void BuildMarket(GameResponse r)
+    {
+        for (int i = 0; i < marketTabs.Length; i++)
+        {
+            if (marketTabs[i] == null) continue;
+            bool selected = i == marketTab;
+            TMP_Text[] texts = FillButton(marketTabs[i], MarketTabNames[i], null, selected ? "btn_blue" : "btn_gray", selected);
+            if (selected && texts.Length > 0) texts[0].color = GoldColor;
+        }
+        if (marketTab == 0) BuildMarketRows(r.market.Count > 0 ? r.market : r.shop); // 예전 서버는 shop만 보냄
+        else BuildSmith(r.smith);
+        SetPhase(phase); // 새로 만든 구입·강화 버튼에도 잠금 상태 반영
+    }
+
+    private void BuildMarketRows(List<ShopItem> items)
+    {
+        if (marketScroll == null || marketRowTemplate == null) return;
+        RectTransform content = marketScroll.content;
+        content.sizeDelta = new Vector2(content.sizeDelta.x, items.Count * MarketRowH);
+        for (int i = 0; i < items.Count; i++)
+        {
+            ShopItem item = items[i];
+            string id = item.id;
+            Color color = item.enabled ? TextColor : DimTextColor;
+            GameObject row = AddSlot(marketRowTemplate, content, "Market_" + id, -i * MarketRowH);
+            SetRowText(row, "Name", item.name, color);
+            SetRowText(row, "Effect", item.effect, color);
+
+            var button = row.transform.Find("Buy")?.GetComponent<Button>();
+            if (button == null) continue;
+            TMP_Text[] texts = FillButton(button, item.enabled ? item.price + "G" : item.reason, null, item.enabled ? "btn_gold" : "btn_gray", item.enabled);
+            if (texts.Length > 0) texts[0].fontSizeMax = item.enabled ? 34f : 28f;
+            AddShopButton(button, item.enabled, () => Buy(id));
+        }
+    }
+
+    private void BuildSmith(List<SmithItem> items)
+    {
+        if (smithRoot == null || smithSlotTemplate == null) return;
+        for (int i = 0; i < items.Count; i++)
+        {
+            SmithItem item = items[i];
+            string id = item.id;
+            GameObject slot = AddSlot(smithSlotTemplate, smithRoot, "Smith_" + id, -SmithTop - i * (SmithSlotH + SmithSlotGap));
+
+            // "공격 +15 → 17 · 성공 90%" → 뒷부분만 금색
+            string[] parts = item.effect.Split(new[] { " · " }, 2, StringSplitOptions.None);
+            string effect = parts.Length > 1 ? parts[0] + "<space=36><color=#FFD76A>" + parts[1] + "</color>" : item.effect;
+            SetRowText(slot, "Name", item.name, TextColor);
+            SetRowText(slot, "Effect", effect, TextColor);
+
+            Transform steps = slot.transform.Find("Steps");
+            for (int s = 0; steps != null && s < steps.childCount; s++)
+            {
+                Transform step = steps.GetChild(s);
+                step.gameObject.SetActive(s < item.maxPlus);
+                var fill = step.Find("Fill")?.GetComponent<Image>();
+                if (fill != null) fill.color = s < item.plus ? StepOnColor : StepOffColor;
+            }
+
+            var button = slot.transform.Find("Up")?.GetComponent<Button>();
+            if (button == null) continue;
+            TMP_Text[] texts = FillButton(button, item.enabled ? "강화" : item.reason, item.enabled ? item.price + "G" : null, item.enabled ? "btn_red" : "btn_gray", item.enabled);
+            if (!item.enabled && texts.Length > 0)
+            {
+                // 이유 한 줄만: 버튼 세로 가운데로
+                texts[0].fontSizeMax = 28f;
+                texts[0].rectTransform.offsetMin = new Vector2(12f, 8f);
+                texts[0].rectTransform.offsetMax = new Vector2(-12f, -8f);
+            }
+            AddShopButton(button, item.enabled, () => Upgrade(id));
+        }
+    }
+
+    private GameObject AddSlot(GameObject template, RectTransform parent, string name, float y)
+    {
+        GameObject slot = Instantiate(template, parent);
+        slot.name = name;
+        slot.SetActive(true);
+        ((RectTransform)slot.transform).anchoredPosition = new Vector2(0f, y);
+        shopRows.Add(slot);
+        return slot;
+    }
+
+    private void AddShopButton(Button button, bool enabled, Action onClick)
+    {
+        button.onClick.AddListener(() => onClick());
+        shopButtons.Add(button);
+        shopEnabled.Add(enabled);
+    }
+
+    /// <summary>탭 전환은 서버 요청 없이 이미 받은 목록으로 다시 그립니다. 요청 중에도 됩니다.</summary>
+    private void SelectMarketTab(int index)
+    {
+        if (current == null || current.scene != "shop" || index == marketTab) return;
+        marketTab = index;
+        if (index == 1 && !smithTalked) // 대장간 탭을 처음 열 때 한 번만, 이미 받은 값으로
+        {
+            smithTalked = true;
+            if (!string.IsNullOrEmpty(current.smithTalk)) simulation.AddLog(current.smithTalk);
+        }
+        ShowMarketTab(true);
+        ClearList();
+        BuildMarket(current);
+    }
+
+    private void Upgrade(string itemId)
+    {
+        if (phase != Phase.Idle) return;
+        smithPending = itemId; // 응답이 Send 안에서 바로 올 수 있어 먼저 기억
+        if (!Buy(itemId)) smithPending = null;
+    }
+
+    /// <summary>강화한 칸을 잠깐 밝힙니다. plus가 늘었으면 금색, 아니면 붉은색. 그 칸이 안 보이면 건너뜀.</summary>
+    private void FlashSmith(string itemId, GameResponse before, GameResponse after)
+    {
+        if (itemId == null || before == null) return;
+        SmithItem was = before.smith.Find(i => i.id == itemId), now = after.smith.Find(i => i.id == itemId);
+        if (was == null || now == null) return;
+        GameObject slot = shopRows.Find(row => row.name == "Smith_" + itemId);
+        var flash = slot != null ? slot.transform.Find("Flash")?.GetComponent<Image>() : null;
+        if (flash != null) StartCoroutine(FlashRoutine(flash, now.plus > was.plus ? GoldColor : FlashFailColor));
+    }
+
+    private static IEnumerator FlashRoutine(Image flash, Color color)
+    {
+        for (float t = 0f; t < SmithFlashTime; t += Time.unscaledDeltaTime)
+        {
+            if (flash == null) yield break; // 탭을 바꿔 칸이 사라짐
+            color.a = SmithFlashAlpha * (1f - t / SmithFlashTime);
+            flash.color = color;
+            yield return null;
+        }
+        if (flash != null) flash.color = Color.clear;
     }
 
     /* ---------- 지역 고르기 ---------- */
@@ -734,14 +905,14 @@ public class GameStateManager : MonoBehaviour
     private static string JsonString(string value) =>
         "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
-    /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion=red / flee=gold / town=gray / choice_1~3=red, green, orange</summary>
+    /// <summary>adventure, explore=green / sleep, rest=blue / battle, potion, boss=red / flee=gold / town=gray / choice_1~3=red, green, orange</summary>
     private static string ButtonSprite(string id)
     {
         switch (id)
         {
             case "adventure": case "explore": case "choice_2": return "btn_green";
             case "sleep": case "rest": return "btn_blue";
-            case "battle": case "potion": case "arena": case "choice_1": return "btn_red";
+            case "battle": case "potion": case "arena": case "boss": case "choice_1": return "btn_red";
             case "flee": case "shop": return "btn_gold";
             case "town": case "choice_3": return "btn_orange";
             default: return "btn_gray";

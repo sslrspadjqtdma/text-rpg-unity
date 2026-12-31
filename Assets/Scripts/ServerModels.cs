@@ -26,7 +26,10 @@ public class GameResponse
     public List<CompletedQuest> completedQuests = new List<CompletedQuest>();
     public string logId;               // battle 응답: AI 전투 리포트 요청에 씀
     public string text;                // ai_report 응답: {action:"ai_report", text}
-    public List<ShopItem> shop = new List<ShopItem>(); // scene "shop"일 때만 항목이 옴 (다른 장면은 [])
+    public List<ShopItem> shop = new List<ShopItem>(); // 예전 화면용. market이 비었을 때만 씀
+    public List<ShopItem> market = new List<ShopItem>(); // 장터 상점 탭. scene "shop"일 때만 항목이 옴 (다른 장면은 [])
+    public List<SmithItem> smith = new List<SmithItem>(); // 장터 대장간 탭. 무기, 갑옷 한 줄씩
+    public string smithTalk;           // 대장장이의 말 한 줄. 장터에서 대장간 탭을 처음 열 때 로그에 씀 (없으면 "")
     public List<MapChoice> maps = new List<MapChoice>(); // scene "map"일 때만 항목이 옴 (다른 장면은 [])
     public NewMapInfo newMap;          // summary.result "NEW_MAP"일 때만 옴
     public ArenaInfo arena;            // scene "arena"일 때만 옴 (다른 장면은 null)
@@ -75,10 +78,19 @@ public class GameResponse
         maps ??= new List<MapChoice>();
         maps.RemoveAll(m => m == null);
         foreach (MapChoice m in maps) { m.id ??= ""; m.name ??= ""; m.effect ??= ""; m.reason ??= ""; }
-        shop ??= new List<ShopItem>();
-        shop.RemoveAll(i => i == null);
-        foreach (ShopItem i in shop) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
+        shop = Fill(shop);
+        market = Fill(market);
+        smith = Fill(smith);
+        smithTalk ??= "";
         return this;
+    }
+
+    private static List<T> Fill<T>(List<T> items) where T : ShopItem
+    {
+        items ??= new List<T>();
+        items.RemoveAll(i => i == null);
+        foreach (T i in items) { i.id ??= ""; i.name ??= ""; i.kind ??= ""; i.effect ??= ""; i.reason ??= ""; }
+        return items;
     }
 
     private static EncounterInfo Fill(EncounterInfo e)
@@ -109,6 +121,15 @@ public class ShopItem
     public bool equipped;
     public bool enabled;
     public string reason;  // enabled가 false일 때 이유
+}
+
+/// <summary>대장간 강화 줄. 강화: {"action":"buy","itemId":"up_weapon"}. effect 예: "공격 +15 → 17 · 성공 90%"</summary>
+[Serializable]
+public class SmithItem : ShopItem
+{
+    public int rate;       // 성공 %
+    public int plus;       // 지금 단계
+    public int maxPlus;    // 최고 단계 (10)
 }
 
 /// <summary>고를 수 있는 모험 지역. 고르기: {"action":"go_{id}"}. effect 예: "몬스터 Lv.12 · 승리 60G · 강적 30%"</summary>

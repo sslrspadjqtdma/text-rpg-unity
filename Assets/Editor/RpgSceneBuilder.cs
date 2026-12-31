@@ -403,7 +403,7 @@ public static class RpgSceneBuilder
         Set(view, field + ".damageText", damage);
     }
 
-    // 상점 목록: 무대 자리(y732 h676, 폭 1000). 한 줄 84 x 7줄 = 588, 위아래 여백 44로 스크롤 없이 다 보임
+    // 목록 패널(장터·아레나·지역): 무대 자리(y732 h676, 폭 1000). Rows는 아레나 줄
     private static void BuildShop(RectTransform root, SerializedObject gm)
     {
         const float rowH = 84f, rowsW = 912f;
@@ -452,6 +452,7 @@ public static class RpgSceneBuilder
         Set(gm, "shopContainer", rows);
         Set(gm, "shopRowTemplate", row.gameObject);
         BuildMapList(shop, gm);
+        BuildMarket(shop, gm);
         shop.gameObject.SetActive(false);
     }
 
@@ -462,18 +463,7 @@ public static class RpgSceneBuilder
         var list = Rect(shop, "MapList", 44, 44, w, h);
         ScrollRect scroll = ScrollArea(list, 0, 0, w, h);
 
-        var bar = Rect(list, "Scrollbar", 900, 0, 8, h);
-        bar.gameObject.AddComponent<Image>().color = Hex("#283446");
-        var handle = Stretch(bar, "Handle", 0, 0, 0, 0);
-        var handleImage = handle.gameObject.AddComponent<Image>();
-        handleImage.color = Hex("#D6AA5C");
-        var scrollbar = bar.gameObject.AddComponent<Scrollbar>();
-        scrollbar.transition = Selectable.Transition.None;
-        scrollbar.targetGraphic = handleImage;
-        scrollbar.handleRect = handle;
-        scrollbar.direction = Scrollbar.Direction.BottomToTop;
-        scroll.verticalScrollbar = scrollbar;
-        scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+        AddScrollbar(list, scroll, h);
 
         // 그림과 글자는 raycast를 받지 않고 버튼은 끌기를 처리하지 않으므로, 어디서 끌어도 ScrollRect가 받음
         var row = Rect(scroll.content, "MapTemplate", 0, 0, w, rowH);
@@ -492,6 +482,88 @@ public static class RpgSceneBuilder
         Set(gm, "mapScroll", scroll);
         Set(gm, "mapRowTemplate", row.gameObject);
         list.gameObject.SetActive(false);
+    }
+
+    /// <summary>목록 오른쪽 스크롤바 (지역 목록과 장터 상점 탭).</summary>
+    private static void AddScrollbar(RectTransform list, ScrollRect scroll, float h)
+    {
+        var bar = Rect(list, "Scrollbar", 900, 0, 8, h);
+        bar.gameObject.AddComponent<Image>().color = Hex("#283446");
+        var handle = Stretch(bar, "Handle", 0, 0, 0, 0);
+        var handleImage = handle.gameObject.AddComponent<Image>();
+        handleImage.color = Hex("#D6AA5C");
+        var scrollbar = bar.gameObject.AddComponent<Scrollbar>();
+        scrollbar.transition = Selectable.Transition.None;
+        scrollbar.targetGraphic = handleImage;
+        scrollbar.handleRect = handle;
+        scrollbar.direction = Scrollbar.Direction.BottomToTop;
+        scroll.verticalScrollbar = scrollbar;
+        scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.Permanent;
+    }
+
+    // 장터 (Docs/MARKET_GUIDE.md): 탭 2개 + 목록 영역 (44,134) 912x500. 상점 탭은 스크롤, 대장간 탭은 칸 2개
+    private static void BuildMarket(RectTransform shop, SerializedObject gm)
+    {
+        const float w = 912f, h = 500f, rowH = 120f;
+        string[] tabNames = { "상점", "대장간" };
+        gm.FindProperty("marketTabs").arraySize = tabNames.Length;
+        for (int i = 0; i < tabNames.Length; i++)
+        {
+            var tab = Rect(shop, "MarketTab" + i, 44 + i * 466, 40, 446, 76);
+            Set(gm, "marketTabs.Array.data[" + i + "]", ImageButton(tab, i == 0 ? "UI/btn_blue" : "UI/btn_gray"));
+            Fit(Text(Stretch(tab, "Label", 16, 4, 16, 4), tabNames[i], 36, TextColor, TextAlignmentOptions.Center));
+            tab.gameObject.SetActive(false);
+        }
+
+        var list = Rect(shop, "MarketList", 44, 134, w, h);
+        ScrollRect scroll = ScrollArea(list, 0, 0, w, h);
+        AddScrollbar(list, scroll, h);
+        var row = Rect(scroll.content, "MarketTemplate", 0, 0, w, rowH);
+        Fit(Text(Rect(row, "Name", 8, 10, 660, 56), "물약", 42, TextColor, TextAlignmentOptions.Left));
+        Fit(Text(Rect(row, "Effect", 8, 67, 660, 42), "HP +50 · 보유 2개", 30, TextColor, TextAlignmentOptions.Left));
+        var buy = Rect(row, "Buy", 690, (rowH - 92f) / 2f, 190, 92);
+        ImageButton(buy, "UI/btn_gold");
+        Fit(Text(Stretch(buy, "Label", 12, 8, 12, 8), "30G", 34, TextColor, TextAlignmentOptions.Center));
+        Box(Rect(row, "Line", 8, rowH - 2f, 872, 2), Hex("#354764"), false);
+        row.gameObject.SetActive(false);
+        list.gameObject.SetActive(false);
+
+        var smith = Rect(shop, "Smith", 44, 134, w, h);
+        var slot = Rect(smith, "SmithTemplate", 0, 0, 900, 232);
+        Box(slot, Hex("#5E4C30"), true);
+        Box(Stretch(slot, "Fill", 2, 2, 2, 2), Hex("#121E32"), true);
+        Fit(Text(Rect(slot, "Name", 28, 14, 630, 60), "강철검 +3 → +4", 44, TextColor, TextAlignmentOptions.Left));
+        Fit(Text(Rect(slot, "Effect", 28, 80, 630, 44), "공격 +15 → 17", 32, TextColor, TextAlignmentOptions.Left));
+        var steps = Rect(slot, "Steps", 28, 159, 608, 28);
+        for (int i = 0; i < 10; i++)
+        {
+            var step = Rect(steps, "Step" + i, i * 62, 0, 50, 28);
+            Box(step, Hex("#7D663E"), true);
+            Box(Stretch(step, "Fill", 2, 2, 2, 2), Hex("#28364E"), true);
+        }
+        var up = Rect(slot, "Up", 674, 51, 200, 130);
+        ImageButton(up, "UI/btn_red");
+        Fit(Text(Stretch(up, "Label", 12, 58, 12, 16), "강화", 38, TextColor, TextAlignmentOptions.Center));
+        Fit(Text(Stretch(up, "Price", 12, 16, 12, 74), "340G", 28, TextColor, TextAlignmentOptions.Center));
+        Box(Stretch(slot, "Flash", 0, 0, 0, 0), Color.clear, true); // 강화 결과: GameStateManager가 잠깐 밝힘
+        slot.gameObject.SetActive(false);
+        smith.gameObject.SetActive(false);
+
+        Set(gm, "marketScroll", scroll);
+        Set(gm, "marketRowTemplate", row.gameObject);
+        Set(gm, "smithRoot", smith);
+        Set(gm, "smithSlotTemplate", slot.gameObject);
+    }
+
+    /// <summary>단색 상자. rounded면 Unity 기본 둥근 스프라이트를 씀.</summary>
+    private static void Box(RectTransform rt, Color color, bool rounded)
+    {
+        var image = rt.gameObject.AddComponent<Image>();
+        image.color = color;
+        image.raycastTarget = false;
+        if (!rounded) return;
+        image.sprite = AssetDatabase.GetBuiltinExtraResource<Sprite>("UI/Skin/UISprite.psd");
+        image.type = Image.Type.Sliced;
     }
 
     // 로그 y1434 h280: 스크롤

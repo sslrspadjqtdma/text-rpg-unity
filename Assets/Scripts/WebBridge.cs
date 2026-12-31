@@ -142,9 +142,11 @@ public class WebBridge : MonoBehaviour
         public float eliteRate = 0.3f;
 
         private string scene = "town";
-        private int day = 1, level = 1, exp = 0, hp = 100, maxHp = 100, stamina = 100, gold = 100, potions = 2;
+        private int day = 1, level = 1, exp = 0, hp = 100, maxHp = 100, stamina = 100, gold = 1500, potions = 2; // 장터를 바로 시험할 수 있는 골드
         private int atk = 24, def = 10, statPoints = 3; // 능력치 팝업을 바로 시험할 수 있게 3포인트로 시작
         private int weaponTier, armorTier; // 0 = 기본 장비, 1~3 = w1~w3 / a1~a3
+        private int weaponPlus, armorPlus; // 강화 단계. 새 장비로 이어짐
+        private const int MaxPlus = 10, PlusValue = 2;
         private int mapIndex, exploreCount; // 탐색 3번째마다 다음 지역으로, 취침하면 grassland
 
         // 아레나: 상대 4명(봇), 도전하면 승·패를 번갈아 냄
@@ -196,7 +198,7 @@ public class WebBridge : MonoBehaviour
                     break;
                 case "adventure": scene = "map"; Text(r, "어디로 떠날까요? 멀수록 몬스터가 강하고 보상이 큽니다."); break;
                 case "town": scene = "town"; Text(r, "산마을로 돌아왔습니다."); break;
-                case "shop": scene = "shop"; Text(r, "상점에 들어섰습니다."); break;
+                case "shop": scene = "shop"; Text(r, "장터에 들어섰습니다."); break;
                 case "arena": scene = "arena"; Text(r, "아레나 관중석이 술렁입니다."); break;
                 case "pvp_battle":
                     string pvpError = PvpBattle(r, request.opponent ?? "");
@@ -290,7 +292,10 @@ public class WebBridge : MonoBehaviour
             parts.Add("\"nextActions\":[" + string.Join(",", actions) + "]");
             var shop = new List<string>();
             foreach (ShopItem item in r.shop) shop.Add(JsonUtility.ToJson(item));
-            parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 상점이 아니면 []
+            parts.Add("\"shop\":[" + string.Join(",", shop) + "]"); // 장터가 아니면 []
+            parts.Add("\"market\":[" + string.Join(",", r.market.ConvertAll(i => JsonUtility.ToJson(i))) + "]");
+            parts.Add("\"smith\":[" + string.Join(",", r.smith.ConvertAll(i => JsonUtility.ToJson(i))) + "]");
+            parts.Add("\"smithTalk\":" + Q(r.smithTalk ?? "")); // 장터가 아니면 ""
             var maps = new List<string>();
             foreach (MapChoice m in r.maps) maps.Add(JsonUtility.ToJson(m));
             parts.Add("\"maps\":[" + string.Join(",", maps) + "]"); // 지역 고르기가 아니면 []
@@ -501,8 +506,8 @@ public class WebBridge : MonoBehaviour
             r.currentQuest = new QuestInfo { id = "q_002", title = "일반 전투 1승", progress = Mathf.Min(questProgress, 1), goal = 1, rewardGold = 30 };
             r.nextState = new PlayerState
             {
-                nickname = "에디터", day = day, location = scene == "town" || scene == "arena" || scene == "map" ? "산마을" : scene == "shop" ? "상점" : MapNames[mapIndex], mapId = MapIds[mapIndex],
-                level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier], def = def + ArmorValues[armorTier],
+                nickname = "에디터", day = day, location = scene == "town" || scene == "arena" || scene == "map" || scene == "shop" ? "산마을" : MapNames[mapIndex], mapId = MapIds[mapIndex],
+                level = level, exp = exp, expToNext = level * 50, atk = atk + WeaponValues[weaponTier] + weaponPlus * PlusValue, def = def + ArmorValues[armorTier] + armorPlus * PlusValue,
                 statPoints = statPoints, potions = potions,
                 weapon = WeaponNames[weaponTier], armor = ArmorNames[armorTier], armored = armorTier > 0,
                 hp = hp, maxHp = maxHp, stamina = stamina, maxStamina = 100,
@@ -517,9 +522,12 @@ public class WebBridge : MonoBehaviour
             {
                 { "adventure", "모험" }, { "sleep", "취침" }, { "explore", "탐색" }, { "rest", "휴식" },
                 { "potion", "물약 사용" }, { "town", "마을로" }, { "battle", "전투" }, { "flee", "도망가기" },
-                { "shop", "상점" }, { "arena", "아레나" },
+                { "shop", "장터" }, { "arena", "아레나" },
             };
-            r.shop = scene == "shop" ? ShopItems() : new List<ShopItem>();
+            r.market = scene == "shop" ? MarketItems() : new List<ShopItem>();
+            r.smith = scene == "shop" ? SmithItems() : new List<SmithItem>();
+            r.smithTalk = scene == "shop" ? "\"낡은 장비도 잘 두드리면 쓸 만해지는 법이오.\"" : "";
+            r.shop = r.market; // 예전 화면용. 모양만 같음
             r.arena = scene == "arena" ? ArenaView() : null;
             r.nextActions = new List<ActionInfo>();
             r.@event = storyEvent;
@@ -542,7 +550,7 @@ public class WebBridge : MonoBehaviour
                 string hint = id == "potion" ? "HP +50 · " + potions + "개" : "";
                 string reason = "지금은 사용할 수 없음";
                 if (id == "town" && scene == "map") hint = "돌아가기";
-                if (id == "shop") hint = "장비·물약";
+                if (id == "shop") hint = "상점·대장간";
                 if (id == "arena") hint = "남은 " + arenaLeft + "회";
                 r.nextActions.Add(new ActionInfo
                 {
@@ -571,11 +579,22 @@ public class WebBridge : MonoBehaviour
         /// <summary>구입. 실패하면 이유 문구, 성공하면 null.</summary>
         private string Buy(GameResponse r, string itemId)
         {
-            if (scene != "shop") return "상점에서만 살 수 있습니다.";
-            ShopItem item = ShopItems().Find(i => i.id == itemId);
+            if (scene != "shop") return "장터에서만 살 수 있습니다.";
+            ShopItem item = MarketItems().Find(i => i.id == itemId) ?? SmithItems().Find(i => i.id == itemId);
             if (item == null) return "없는 품목입니다.";
             if (!item.enabled) return item.reason;
             gold -= item.price;
+            if (item is SmithItem up)
+            {
+                if (UnityEngine.Random.Range(0, 100) >= up.rate)
+                {
+                    r.events.Add(new BattleEvent { step = 1, type = "WARN", text = "강화에 실패했습니다. 장비는 무사합니다. (-" + up.price + "G)" });
+                    return null;
+                }
+                if (up.kind == "weapon") weaponPlus++; else armorPlus++;
+                Text(r, "강화 성공! (-" + up.price + "G)");
+                return null;
+            }
             if (item.kind == "potion") potions++;
             else if (item.kind == "weapon") weaponTier = itemId[1] - '0';
             else armorTier = itemId[1] - '0';
@@ -583,33 +602,58 @@ public class WebBridge : MonoBehaviour
             return null;
         }
 
-        /// <summary>서버 shop 배열과 같은 모양: {id,name,kind,effect,price,equipped,enabled,reason}</summary>
-        private List<ShopItem> ShopItems()
+        /// <summary>서버 market 배열과 같은 모양: {id,name,kind,effect,price,equipped,enabled,reason}</summary>
+        private List<ShopItem> MarketItems()
         {
-            var items = new List<ShopItem>();
-            bool potionFull = potions >= MaxPotions;
-            items.Add(new ShopItem
+            var items = new List<ShopItem>
             {
-                id = "p1", name = "물약", kind = "potion", effect = "HP +50 회복", price = PotionPrice,
-                enabled = !potionFull && gold >= PotionPrice, reason = potionFull ? "더 들 수 없음" : "골드 부족",
-            });
+                Priced(new ShopItem
+                {
+                    id = "potion", name = "물약", kind = "potion", effect = "HP +50 · 보유 " + potions + "개", price = PotionPrice,
+                    reason = potions >= MaxPotions ? "최대 " + MaxPotions + "개" : "",
+                }),
+            };
             for (int i = 1; i <= 3; i++)
-            {
-                items.Add(Gear("w" + i, WeaponNames[i], "weapon", "공격력 +" + WeaponValues[i], WeaponPrices[i], weaponTier == i));
-            }
+                items.Add(Gear("w" + i, WeaponNames[i], "weapon", "공격 +" + (WeaponValues[i] + weaponPlus * PlusValue), WeaponPrices[i], i, weaponTier));
             for (int i = 1; i <= 3; i++)
-            {
-                items.Add(Gear("a" + i, ArmorNames[i], "armor", "방어력 +" + ArmorValues[i], ArmorPrices[i], armorTier == i));
-            }
-            foreach (ShopItem item in items) if (item.enabled) item.reason = "";
+                items.Add(Gear("a" + i, ArmorNames[i], "armor", "방어 +" + (ArmorValues[i] + armorPlus * PlusValue), ArmorPrices[i], i, armorTier));
             return items;
         }
 
-        private ShopItem Gear(string id, string name, string kind, string effect, int price, bool equipped) => new ShopItem
+        private ShopItem Gear(string id, string name, string kind, string effect, int price, int tier, int wornTier) => Priced(new ShopItem
         {
-            id = id, name = name, kind = kind, effect = effect, price = price, equipped = equipped,
-            enabled = !equipped && gold >= price, reason = equipped ? "장착 중" : "골드 부족",
+            id = id, name = name, kind = kind, effect = effect, price = price, equipped = tier == wornTier,
+            reason = tier > wornTier ? "" : tier == wornTier ? "착용 중" : "약한 장비",
+        });
+
+        /// <summary>서버 smith 배열과 같은 모양: market + {rate,plus,maxPlus}</summary>
+        private List<SmithItem> SmithItems() => new List<SmithItem>
+        {
+            Smith("weapon", "공격 +", WeaponNames[weaponTier], WeaponValues[weaponTier], weaponPlus),
+            Smith("armor", "방어 +", ArmorNames[armorTier], ArmorValues[armorTier], armorPlus),
         };
+
+        /// <summary>기본 장비(낡은 검, 누비옷)도 강화할 수 있습니다.</summary>
+        private SmithItem Smith(string kind, string stat, string name, int baseValue, int plus)
+        {
+            var item = new SmithItem { id = "up_" + kind, kind = kind, maxPlus = MaxPlus };
+            bool max = plus >= MaxPlus;
+            int value = baseValue + plus * PlusValue;
+            item.plus = plus;
+            item.price = 100 + plus * 80;
+            item.rate = max ? 0 : plus < 3 ? 100 : 90 - (plus - 3) * 10; // 임시 값
+            item.name = name + " +" + plus + (max ? "" : " → +" + (plus + 1));
+            item.effect = stat + value + (max ? " · 강화 끝" : " → " + (value + PlusValue) + " · 성공 " + item.rate + "%");
+            item.reason = max ? "최고 단계" : "";
+            return Priced(item);
+        }
+
+        private T Priced<T>(T item) where T : ShopItem
+        {
+            if (item.reason == "" && gold < item.price) item.reason = "골드 부족";
+            item.enabled = item.reason == "";
+            return item;
+        }
 
         private static string Fail(string code, string message) =>
             "{\"ok\":false,\"error\":{\"code\":" + Q(code) + ",\"message\":" + Q(message) + "}}";
